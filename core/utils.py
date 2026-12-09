@@ -425,9 +425,19 @@ def _json_url_priority(url: str) -> int | None:
     low = host + parsed.path.lower() + ("?" + parsed.query.lower() if parsed.query else "")
     if host in {"acfun.cn", "www.acfun.cn", "m.acfun.cn"}:
         return 15
+    # 商品落点已明确时交给B站静默handler，不再改选卡片中的短链。
+    if host == "mall.bilibili.com":
+        return None if parsed.username or parsed.password else 0
 
 
-    if re.search(r"bilibili\.com/(?:video/)?(?:bv[0-9a-z]{10}|av\d{6,})", low):
+    if host in {"bilibili.com", "www.bilibili.com", "m.bilibili.com"} and re.match(
+        r"/(?:(?:zh-hans|zh-hant|en)/)?(?:video/)?(?:bv[0-9a-z]{10}|av\d{6,})", parsed.path.lower()
+    ):
+        return 0
+    # 保留PGC播放落点，让B站handler静默跳过，而不是改选卡片里的短链。
+    if host in {"bilibili.com", "www.bilibili.com", "m.bilibili.com"} and re.fullmatch(
+        r"/(?:(?:zh-Hans|zh-Hant|en)/)?bangumi/play/(?:ep|ss)\d+/?", parsed.path
+    ):
         return 0
     if "b23.tv/" in low or "bili2233.cn/" in low:
         return 1
@@ -452,7 +462,8 @@ def _json_url_priority(url: str) -> int | None:
         return 13
     # 小黑盒：小程序分享卡片里 jumpUrl 带的就是这个 web/share 地址
     if "xiaoheihe.cn/app/bbs/link/" in low or (
-        "api.xiaoheihe.cn/" in low and "link_id=" in low
+        ("api.xiaoheihe.cn/" in low or "xiaoheihe.cn/bbs/post_share?" in low)
+        and "link_id=" in low
     ):
         return 14
 

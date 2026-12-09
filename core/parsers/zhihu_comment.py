@@ -669,6 +669,11 @@ class ZhihuCommentFeed(SocialCommentFeedBase):
                     replies.append(child)
             if not replies:
                 return
+            # Roots were filtered before this late fetch; apply the same body
+            # policy to the fetched children before any renderer can see them.
+            replies = await self.comment_filter.apply(replies, limit=len(replies))
+            if not replies:
+                return
             entry.replies = replies
             # ``first_reply`` stays the first row so older render paths show one.
             if entry.first_reply is None:

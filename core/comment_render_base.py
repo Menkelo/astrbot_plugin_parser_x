@@ -51,7 +51,7 @@ html::-webkit-scrollbar{width:0;height:0}
 .avatar-shell img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .comment-body{min-width:0;flex:1}
 .nickname{display:flex;align-items:center;gap:10px;font-size:32px;font-weight:600;color:#f2f3f5}
-.nickname-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.nickname-text{min-width:0;font-family:'Noto Sans SC','Noto Sans CJK SC','WenQuanYi Zen Hei','Noto Color Emoji','Parser X Unicode Symbols',sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comment-content{margin-top:14px;font-size:34px;line-height:1.6;color:#f2f3f5;word-break:break-word}
 .highlight{color:#7f8cff}
 .emoji-text{display:inline-block;margin:0 .15em;padding:0 .32em;border-radius:.32em;background:#262a3d;color:#c9cdd4;font-size:.85em;line-height:1.35;font-family:"Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji","Noto Emoji",sans-serif;font-variant-emoji:emoji}

@@ -10,7 +10,7 @@ from msgspec import Struct, convert, field
 
 from ..card_flow import apply_author_block, build_card_extra
 from ..comment_settings import CommentSettings
-from ..data import DynamicContent
+from ..data import DynamicContent, GraphicsContent, ImageContent, VideoContent
 from ..html_renderer import HtmlRenderService
 from ..topic_text import strip_topic_tags
 from ..video_codec import codec_preference, prefer_candidates
@@ -463,6 +463,10 @@ class XiaoHongShuParser(BaseParser):
     ) -> str | None:
         final = unquote(url or "")
         html_text = html or ""
+        # -510001 also redirects valid App notes to the website's /404 page.
+        # Its business/access signal must win over a generic 'not found' title.
+        if XiaoHongShuParser._query_value(url, "errorCode") == "-510001":
+            return "小红书网页端暂时无法展示此笔记（错误码 -510001），请在官方 App 内查看"
         if (
             "error_code=300031" in final
             or "暂时无法浏览" in final
@@ -623,7 +627,8 @@ class XiaoHongShuParser(BaseParser):
             self._unwrap_sec_redirect(final_url),
             xhs_id,
         )
-        if retry_url != url:
+        if (retry_url != url and self._trusted_document_url(retry_url)
+                and self._NOTE_SHARE_RE.fullmatch(retry_url)):
             try:
                 retry_final, retry_html = await self._request_html(
                     retry_url, headers=headers, timeout=timeout
@@ -647,15 +652,17 @@ class XiaoHongShuParser(BaseParser):
         if self.comment_cookie and self._blocked_page_reason(
             final_url, html, anonymous_state
         ):
+            cookie_state: dict[str, Any] = {}
             try:
                 cookie_final, cookie_html = await self._request_html(
                     url, headers=headers, timeout=timeout, with_cookie=True
                 )
+                cookie_state = self._extract_initial_state_json(cookie_html, cookie_final)
             except ParseException:
                 cookie_final, cookie_html = "", ""
             if (cookie_html
-                    and not self._blocked_page_reason(cookie_final, cookie_html)
-                    and self._extract_initial_state_json(cookie_html)):
+                    and not self._blocked_page_reason(cookie_final, cookie_html, cookie_state)
+                    and self._extract_note_from_state(cookie_state, xhs_id)):
                 final_url, html = cookie_final, cookie_html
 
         self._cache_set_page(url, final_url, html)
@@ -671,14 +678,46 @@ class XiaoHongShuParser(BaseParser):
 
         final_url = self._cache_get_redirect(url)
         if not final_url:
-            # The shared redirect helper rejects /explore as a non-work URL
-            # before we can inspect XHS's unavailable-note landing parameters.
-            response = await self.http_get(
-                url, headers=self.ios_headers, allow_redirects=True,
-                timeout=15, retries=3,
-            )
-            final_url = self._ensure_note_url(str(response.url))
-            self._cache_set_redirect(url, final_url)
+            # Stop at the first note landing: following its web redirect can
+            # discard the note id/token into /404 even when the App opens it.
+            current = url
+            request_headers = {
+                key: value for key, value in self.ios_headers.items()
+                if key.lower() != "cookie"
+            }
+            for _ in range(6):
+                parsed = urlparse(current)
+                try:
+                    trusted = (
+                        parsed.scheme == "https"
+                        and parsed.hostname in {
+                            "xhslink.cn", "xhslink.com", "www.xiaohongshu.com",
+                            "xiaohongshu.com",
+                        }
+                        and parsed.port in (None, 443)
+                        and not parsed.username and not parsed.password
+                    )
+                except ValueError:
+                    trusted = False
+                if not trusted:
+                    raise ParseException("小红书短链跳转到不可信地址")
+                if self._trusted_document_url(current) and self._NOTE_SHARE_RE.fullmatch(current):
+                    final_url = self._ensure_note_url(current)
+                    break
+                response = await self.http_get(
+                    current, headers=request_headers, allow_redirects=False,
+                    timeout=15, retries=3,
+                )
+                if response.status_code not in (301, 302, 303, 307, 308):
+                    final_url = self._ensure_note_url(str(response.url))
+                    break
+                location = next((value for key, value in response.headers.items()
+                                 if key.lower() == "location"), "")
+                if not location:
+                    raise ParseException("小红书短链跳转缺少地址")
+                current = urljoin(current, location)
+            else:
+                raise ParseException("小红书短链跳转次数过多")
 
         if self._is_live_url(final_url):
             raise SkipParseException()
@@ -695,7 +734,13 @@ class XiaoHongShuParser(BaseParser):
         if final_url == url:
             raise ParseException(f"小红书短链跳转失败: {url}")
 
+        if not self._trusted_document_url(final_url):
+            raise ParseException("小红书短链跳转到不可信地址")
+        if reason := self._blocked_page_reason(final_url, ""):
+            raise ParseException(reason)
         keyword, matched = self.search_url(final_url)
+        if self._NOTE_SHARE_RE.fullmatch(final_url):
+            self._cache_set_redirect(url, final_url)
         return await self.parse(keyword, matched)
 
     @handle(
@@ -757,6 +802,7 @@ class XiaoHongShuParser(BaseParser):
                 "分享链接失效",
                 "内容已删除",
                 "要求登录",
+                "小红书网页接口",
             )
         )
 
@@ -783,57 +829,150 @@ class XiaoHongShuParser(BaseParser):
         )
         raise ParseException("小红书笔记详情为空，请换一条带完整分享链接的笔记再试")
 
-    async def parse_explore(self, url: str, xhs_id: str):
-        final_url, html = await self._fetch_html(
-            url,
-            headers=self.headers,
-            timeout=10,
-            xhs_id=xhs_id,
-        )
-        logger.debug(f"[XHS] explore url: {final_url}")
-
-        json_obj = self._extract_initial_state_json(html, final_url)
-        note_data = self._extract_note_from_state(json_obj, xhs_id)
-        if not note_data:
-            self._raise_missing_note(
-                kind="explore",
-                xhs_id=xhs_id,
-                final_url=final_url,
-                html=html,
-                json_obj=json_obj,
+    async def _fetch_feed_note(self, url: str, xhs_id: str) -> dict[str, Any] | None:
+        """One request to the official signed feed; never treat a shell as a note."""
+        if not self._trusted_document_url(url):
+            raise ParseException("小红书网页接口不接受非官方或不安全的笔记地址")
+        matched = self._NOTE_SHARE_RE.fullmatch(url)
+        if not matched or matched.group("id") != xhs_id or not self.comment_cookie.strip():
+            return None
+        token = self._collect_xsec_token(url, xhs_id=xhs_id)
+        if not token:
+            return None
+        source_match = re.search(r"[?&]xsec_source=([^&#]*)", url)
+        source = unquote(source_match.group(1)) if source_match else "pc_share"
+        uri = "/api/sns/web/v1/feed"
+        payload = {
+            "source_note_id": xhs_id,
+            "image_formats": ["jpg", "webp", "avif"],
+            "extra": {"need_body_topic": 1},
+            "xsec_source": source, "xsec_token": token,
+        }
+        try:
+            from xhshow import Xhshow
+            signed = Xhshow().sign_headers_post(
+                uri=uri, cookies=self.comment_cookie, payload=payload, sign_format="xys",
             )
-        return self._process_note(note_data, final_url)
+            headers = {
+                **signed, "Accept": "application/json", "Content-Type": "application/json",
+                "Origin": "https://www.xiaohongshu.com", "Referer": url,
+                "Cookie": self.comment_cookie,
+            }
+            response = await self.client.post(
+                "https://edith.xiaohongshu.com" + uri,
+                data=json.dumps(payload, ensure_ascii=False, separators=(",", ":")),
+                headers=headers, timeout=15, allow_redirects=False,
+            )
+            if response.status_code != 200 or len(response.content) > 2 * 1024 * 1024:
+                raise ParseException("小红书网页接口暂未返回可用详情，请稍后重试")
+            data = response.json()
+            if not isinstance(data, dict) or type(data.get("code")) is not int or data["code"] != 0 or data.get("success") is not True:
+                code = data.get("code") if isinstance(data, dict) else None
+                code = code if type(code) is int else "未知"
+                raise ParseException(f"小红书网页接口请求受限（错误码 {code}），请稍后重试")
+            items = data.get("data", {}).get("items") if isinstance(data.get("data"), dict) else None
+            if isinstance(items, list):
+                for item in items:
+                    if not isinstance(item, dict) or str(item.get("id") or "") != xhs_id:
+                        continue
+                    note = item.get("note_card")
+                    if not isinstance(note, dict) or str(note.get("note_id") or "") != xhs_id:
+                        continue
+                    if note.get("type") not in ("normal", "video") or not isinstance(note.get("user"), dict):
+                        continue
+                    def camel(value):
+                        if isinstance(value, list):
+                            return [camel(v) for v in value]
+                        if isinstance(value, dict):
+                            return {re.sub(r"_([a-z])", lambda m: m.group(1).upper(), k): camel(v) for k, v in value.items()}
+                        return value
+                    normalized = camel(note)
+                    normalized["user"]["nickname"] = str(note["user"].get("nickname") or note["user"].get("nick_name") or "作者")
+                    return normalized
+            raise ParseException("小红书网页接口未返回这条笔记的详情，请稍后重试")
+        except ParseException:
+            raise
+        except Exception:
+            # Do not echo signing inputs, Cookie values, or raw response bodies.
+            raise ParseException("小红书网页接口暂不可用，请稍后重试") from None
+
+    async def _load_note_with_feed(self, url: str, headers: dict, xhs_id: str):
+        try:
+            final_url, html = await self._fetch_html(
+                url, headers=headers, timeout=10, xhs_id=xhs_id,
+            )
+            state = self._extract_initial_state_json(html, final_url)
+            note = self._extract_note_from_state(state, xhs_id)
+            if not note:
+                self._raise_missing_note(
+                    kind="note", xhs_id=xhs_id, final_url=final_url,
+                    html=html, json_obj=state,
+                )
+            return final_url, state, note
+        except ParseException as exc:
+            # A gated HTML page is not proof that the signed feed denies access.
+            if not any(hint in str(exc) for hint in ("网页端", "要求登录", "笔记详情为空")):
+                raise
+            note = await self._fetch_feed_note(url, xhs_id)
+            if note is None:
+                raise
+            return url, {"_feed_fallback": True}, note
+
+    async def parse_explore(self, url: str, xhs_id: str):
+        final_url, _, note = await self._load_note_with_feed(url, self.headers, xhs_id)
+        return self._process_note(note, final_url)
 
     async def parse_discovery(self, url: str, xhs_id: str | None = None):
-        final_url, html = await self._fetch_html(
-            url,
-            headers=self.ios_headers,
-            timeout=10,
-            xhs_id=xhs_id or "",
+        final_url, state, note = await self._load_note_with_feed(
+            url, self.ios_headers, xhs_id or "",
         )
-        logger.debug(f"[XHS] discovery url: {final_url}")
+        if state.get("_feed_fallback"):
+            return self._process_note(note, final_url)
+        if self._is_discovery_note(note):
+            preload = state.get("noteData", {}).get("normalNotePreloadData", {})
+            return self._process_discovery_data(
+                note, preload if isinstance(preload, dict) else {}, final_url,
+            )
+        return self._process_explore_data(note, final_url)
 
-        json_obj = self._extract_initial_state_json(html, final_url)
-        note_data = self._extract_note_from_state(json_obj, xhs_id)
-        if note_data:
-            if self._is_discovery_note(note_data):
-                preload_data = json_obj.get("noteData", {}).get(
-                    "normalNotePreloadData", {}
-                )
-                if not isinstance(preload_data, dict):
-                    preload_data = {}
-                return self._process_discovery_data(note_data, preload_data, final_url)
-            return self._process_explore_data(note_data, final_url)
+    def _slot_video_url(self, item: dict) -> str | None:
+        # XHS feed EF groups are platform metadata; the shared Douyin motion
+        # helper intentionally understands only its declared codec groups.
+        stream = item.get("stream")
+        if not isinstance(stream, dict):
+            return None
+        try:
+            video = convert({"media": {"stream": stream}}, type=Video)
+            return video.select_video_url(codec_preference(self.config))
+        except (TypeError, ValueError):
+            return None
 
-        self._raise_missing_note(
-            kind="discovery",
-            xhs_id=xhs_id,
-            final_url=final_url,
-            html=html,
-            json_obj=json_obj,
-        )
+    def _mixed_video_gallery_contents(self, note_data: dict):
+        """Resolve the video-note cover before emitting original body slots.
 
-    def _gallery_contents(self, note_data: dict):
+        Only a declared video note with multiple slots and an actual slot stream
+        opts in; ordinary live-photo/image notes keep their existing still policy.
+        The feed's first still is not an extra page before the video. Original
+        slot streams, not the generated top-level preview, supply body videos.
+        """
+        items = note_data.get("imageList") or note_data.get("imagesList") or []
+        if note_data.get("type") != "video" or not isinstance(items, list) or len(items) < 2:
+            return None
+        if not any(
+            isinstance(item, dict) and self._slot_video_url(item)
+            for item in items
+        ):
+            return None
+        # In a video note the leading still is the share/video cover, not a
+        # preceding body page. Keep real slot streams and following body images
+        # in their display order; do not sort all videos or discard thumbnails
+        # from ordinary image/live-photo notes.
+        if isinstance(items[0], dict) and not self._slot_video_url(items[0]):
+            items = items[1:]
+        body_note = {**note_data, "imageList": items, "imagesList": items}
+        return self._gallery_contents(body_note, video_slots=True)
+
+    def _gallery_contents(self, note_data: dict, *, video_slots: bool = False):
         contents = []
         seen = set()
         for item in note_data.get("imageList") or note_data.get("imagesList") or []:
@@ -849,15 +988,20 @@ class XiaoHongShuParser(BaseParser):
             )
             if not still:
                 still = first_media_url(item.get("infoList"))
-            motion = motion_url(
-                {"stream": item.get("stream")}, codec_preference(self.config)
+            motion = (
+                self._slot_video_url(item)
+                if video_slots
+                else motion_url({"stream": item.get("stream")}, codec_preference(self.config))
             )
             key = ("live" if motion else "image", motion or still)
             if key in seen or not key[1]:
                 continue
             seen.add(key)
             if motion:
-                contents.append(live_photo(self, motion, still, headers=self.headers))
+                if video_slots:
+                    contents.append(self.create_video_content(motion, still))
+                else:
+                    contents.append(live_photo(self, motion, still, headers=self.headers))
             elif still:
                 contents.extend(self.create_image_contents([still]))
         return contents
@@ -872,6 +1016,10 @@ class XiaoHongShuParser(BaseParser):
             cover=cover,
             is_video=is_video,
         )
+        if any(isinstance(item, VideoContent) for item in contents) and any(
+            isinstance(item, (ImageContent, GraphicsContent)) for item in contents
+        ):
+            extra["mixed_post_body_card"] = True
         if any(isinstance(item, DynamicContent) for item in contents):
             extra["native_delivery"] = True
         return extra
@@ -967,7 +1115,10 @@ class XiaoHongShuParser(BaseParser):
         contents = []
         note_image_urls = note_detail.image_urls
 
-        if video_url := (
+        slot_contents = self._mixed_video_gallery_contents(note_data)
+        if slot_contents is not None:
+            contents.extend(slot_contents)
+        elif video_url := (
             note_detail.video.select_video_url(codec_preference(self.config))
             if note_detail.type == "video" and note_detail.video else None
         ):
@@ -1078,7 +1229,10 @@ class XiaoHongShuParser(BaseParser):
         contents = []
         image_urls = list(note_data_obj.image_urls or [])
 
-        if video_url := (
+        slot_contents = self._mixed_video_gallery_contents(note_data)
+        if slot_contents is not None:
+            contents.extend(slot_contents)
+        elif video_url := (
             note_data_obj.video.select_video_url(codec_preference(self.config))
             if note_data_obj.type == "video" and note_data_obj.video else None
         ):
@@ -1165,14 +1319,12 @@ class XiaoHongShuParser(BaseParser):
         matched = re.search(pattern, html, re.DOTALL)
 
         if not matched:
-            # A login/captcha shim has no state blob either. The marker only
-            # survives in the final URL, so report why instead of blaming the
-            # share link.
-            if re.search(r"website-login/(?:error|captcha)", page_url or "", re.I):
-                raise ParseException(
-                    "小红书要求登录后才能浏览（分享链接需要有效 Cookie）"
-                )
-            raise ParseException("小红书分享链接失效或内容已删除")
+            # Error/login shims omit SSR too. Classify the page first rather
+            # than treating a missing state blob as proof of deletion.
+            reason = self._blocked_page_reason(page_url, html)
+            raise ParseException(reason or (
+                "小红书网页端未返回笔记详情（可能需要登录或安全验证），请在官方 App 内查看"
+            ))
 
         # Complete JSON strings win over bare tokens, including escaped quotes.
         # JSON still validates the result: no JavaScript evaluation is performed.
@@ -1196,6 +1348,10 @@ class Stream(Struct):
     h265: list[dict[str, Any]] | None = None
     av1: list[dict[str, Any]] | None = None
     h266: list[dict[str, Any]] | None = None
+    EF4: list[dict[str, Any]] | None = None
+    EF5: list[dict[str, Any]] | None = None
+    EF6: list[dict[str, Any]] | None = None
+    EF7: list[dict[str, Any]] | None = None
 
 
 class Media(Struct):
@@ -1299,6 +1455,13 @@ class Video(Struct):
                 candidates.extend(
                     (url, codec) for url in self._collect_urls_from_stream_item(item)
                 )
+        if not candidates:
+            # Official feed EF labels do not prove a specific codec. Use them
+            # only when no declared codec has a URL, without relabeling as AVC.
+            for group in (stream.EF4, stream.EF5, stream.EF6, stream.EF7):
+                for item in group or []:
+                    if isinstance(item, dict):
+                        candidates.extend((url, "unknown") for url in self._collect_urls_from_stream_item(item))
         candidates = prefer_candidates(candidates, preference, lambda item: item[1])
         all_urls = [url for url, _ in candidates]
 

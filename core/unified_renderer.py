@@ -98,7 +98,7 @@ body{padding:0;overflow-x:hidden;font-family:'Noto Sans SC','Noto Sans CJK SC','
 .profile-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .profile-copy{display:grid;min-width:0;gap:4.5px;flex:1}
 .profile-name{display:block;min-width:0;flex-wrap:nowrap}
-.author{display:block;max-width:none;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:#FFFFFF;font-size:31.5px;line-height:1.3;font-weight:600;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
+.author{display:block;max-width:none;margin:0;padding:0;border:0;border-radius:0;background:transparent;color:#FFFFFF;font-family:'Noto Sans SC','Noto Sans CJK SC','WenQuanYi Zen Hei','Noto Color Emoji','Parser X Unicode Symbols',sans-serif;font-size:31.5px;line-height:1.3;font-weight:600;white-space:normal;overflow:visible;text-overflow:clip;overflow-wrap:anywhere}
 .profile-badge{background:#2a2d35;color:#c9cdd4;font-size:22px;font-weight:600;line-height:32px;padding:2px 12px;border-radius:8px}
 .profile-meta{color:#555963;font-size:28px;line-height:1.3}
 
@@ -132,7 +132,7 @@ body{padding:0;overflow-x:hidden;font-family:'Noto Sans SC','Noto Sans CJK SC','
 .comment-avatar img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .comment-body{min-width:0;flex:1}
 .comment-nickname{display:flex;align-items:center;gap:10px;font-size:29.25px;font-weight:500;color:#9499A3}
-.comment-nickname-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.comment-nickname-text{min-width:0;font-family:'Noto Sans SC','Noto Sans CJK SC','WenQuanYi Zen Hei','Noto Color Emoji','Parser X Unicode Symbols',sans-serif;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comment-content{margin-top:11.25px;font-size:31.5px;line-height:1.5;color:#FFFFFF;word-break:break-word;overflow-wrap:anywhere}
 .comment-highlight{color:#7B9CD3}
 .comment-emoji-text{display:inline-block;margin:0 .15em;padding:0 .32em;border-radius:.32em;background:#262a3d;color:#c9cdd4;font-size:.85em;line-height:1.35;font-family:"Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji","Noto Emoji",sans-serif;font-variant-emoji:emoji}

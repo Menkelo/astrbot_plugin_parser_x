@@ -21,6 +21,14 @@
 - 许可：**SIL Open Font License 1.1**，完整原文附后；字体本身不适用插件 MIT。OFL 允许随软件嵌入、分发，须保留版权和许可、遵守保留字体名等条件。系统上另行安装的 Emoji/回退字体不随本插件打包，其许可由对应提供者负责。
 - SHA-256：400 为 `95e3633b6a98f764ba3adfb54504a0cd4799328c009adf9081d6c1850f9c4c78`；700 为 `e1df51edc00bce27b58044e829fb8ec6accc8a5daece475413de90d52818845c`。
 
+## 随包字体：Noto Sans Cuneiform 子集（昵称补充符号）
+
+- 文件：`assets/fonts/ParserXUnicodeSymbols.woff2`，由 `core/browser_backend.py` 以独立 `@font-face`（`Parser X Unicode Symbols`，限定 `unicode-range:U+12219,U+1242B`）内联，仅用于昵称区域的楔形文字罕见符号回退。
+- 上游来源：`@fontsource/noto-sans-cuneiform@5.3.0`（`files/noto-sans-cuneiform-cuneiform-400-normal.woff2`），源自 [Google Noto Cuneiform](https://github.com/notofonts/cuneiform)；已使用 `fontTools.subset` 裁剪为 `U+12219`、`U+1242B` 两个字形并保留原始 `name` 表版权与许可地址。
+- 版权与保留字体名：`Copyright 2022 The Noto Project Authors (https://github.com/notofonts/cuneiform)`；上游 [OFL.txt](https://raw.githubusercontent.com/google/fonts/main/ofl/notosanscuneiform/OFL.txt) 未声明保留字体名（Reserved Font Name）。
+- 许可：**SIL Open Font License 1.1**，完整原文附后；字体子集本身不适用插件 MIT。
+- SHA-256：`c041ee3eb433aea82072c9500695fa8ce6be92856012d733539482ace94c6650`（4064 字节）。
+
 ## 小黑盒签名与 SM 指纹移植
 
 - 对应文件：`core/parsers/xiaoheihe/sign.py`、`core/parsers/xiaoheihe/sm.py`。本地文件已明确标出社区逆向来源，不能仅按插件原创代码处理。
@@ -67,14 +75,12 @@ SOFTWARE.
 
 | 文件/素材 | 来源与随包形式 | 授权边界 |
 | --- | --- | --- |
-| `core/emote_sources.py`、`core/xiaohongshu_emote_pag.json` | 小红书官方静态图 URL 及 PAG 来源 URL 元数据；这些来源表本身无图像字节 | 静态图运行时下载；除已恢复的 22 张内置首帧外，无可用静态来源的 PAG 表情回落文本；来源表不表示图像开放授权 |
-| `core/xiaohongshu_emote_data.py` | 从历史提交 2240950 恢复的 22 张官方 PAG 衍生 PNG 首帧，以 data URI 随源码携带；精确历史链接及生成记录见下文 | 图形归平台/原作者，不受插件 MIT 重新授权；未确认开放再分发许可，恢复资源及注明出处不等于取得授权 |
-| `core/parsers/nga_emotes.json` | 根据 NGA 官方 `https://img4.nga.cn/common_res/js_bbscode_core.js` 的 smile 表整理 203 个表情及 CDN URL；含带括号/不带括号别名，不含图像字节 | 官方公开脚本/图片可访问不等于取得目录或图像的开放再分发许可；图片运行时取回，权利归原权利人 |
+| `core/emote_sources.py` | 小红书官方静态图 URL 及 PAG 来源 URL 元数据；无图像字节 | 静态图运行时下载，PAG-only 当前回落文本；来源表不表示图像开放授权 |
 | `core/coolapk_emote_files.json` | 141 个表情 token → 酷安官方 CDN 文件名，无 PNG/data URI | 运行时按正文实际 token 下载；权利归平台/原作者，不宣称为插件原创素材 |
 | `core/parsers/kuaishou_emotes.json` | 文件自带来源 `https://www.kuaishou.com/graphql`、操作 `query visionBaseEmoticons { visionBaseEmoticons { iconUrls } }`、采集日期 2026-10-27；表情 token → 第一方 CDN URL | 随包是目录快照，不含图像字节；未发现平台授予目录/图像的开放许可。公开接口不等于再许可；目录与运行时取回图像均不宣称 MIT |
 | 运行时取回的作品、封面、头像、评论及平台表情 | 各平台官方接口、公开页面或内容 CDN，按解析结果下载/缓存 | 权利归平台/原作者；不属于插件代码许可范围。平台商标不构成对插件的支持/背书 |
 
-小红书 22 张内嵌 PNG 首帧已于 2026-10-28 恢复，数据逐项核对等同于[历史提交 2240950 的原文件](https://github.com/Menkelo/astrbot_plugin_parser_x/blob/2240950c6c2850b611052d34f5784a45d8a8f0f9/core/xiaohongshu_emote_data.py)。该历史文件注明由 `libpag` 离线生成、裁边并统一到 96px；提及的 `tools/render_xhs_emotes.py` 不随当前副本提供，未记录的 libpag 精确版本和生成命令不作推定。官方目录来源为 [emoji/config](https://edith.xiaohongshu.com/api/im/web/emoji/config) 的 `red_moji_pag` bundle，现有 PAG 来源 URL 另见 `core/xiaohongshu_emote_pag.json`。当前不附带 libpag JS/WASM，PAG 在线渲染实验默认禁用，常规运行不下载 libpag；已恢复的 22 张 PNG 不依赖该实验。生成工具的许可证不会自动授予输入/输出图形的再分发许可；这些平台图像的开放再分发授权仍未确认。
+旧内嵌小红书图像曾由 `libpag` 离线生成，其中 v0.0.1 的 22 张 PNG 首帧已于 2026-10-28 恢复，保留于 `core/xiaohongshu_emote_data.py`；其再分发授权仍需审查，不因恢复旧资源而取得授权。源码保留默认禁用的 PAG 实验入口，但不捆绑 libpag JS/WASM，常规运行不下载 libpag。未被生产代码引用的旧 `core/coolapk_emotes.json` 内嵌图像文件不进入本次源码和构建产物。工具许可证不会自动许可输入/输出的第三方图形。
 
 ## Python 运行依赖与外部程序（非插件重新授权）
 
@@ -171,10 +177,11 @@ All the content in this article is only for learning and communication use, not 
 
 ## SIL Open Font License 1.1——完整原文
 
-以下版权与许可副本随前述两个字体一起提供；不得以插件根 MIT 文件替代。
+以下版权与许可副本随前述随包字体一起提供；不得以插件根 MIT 文件替代。
 
 ```text
 Copyright 2014-2021 Adobe (http://www.adobe.com/), with Reserved Font Name 'Source'
+Copyright 2022 The Noto Project Authors (https://github.com/notofonts/cuneiform)
 
 This Font Software is licensed under the SIL Open Font License, Version 1.1.
 This license is copied below, and is also available with a FAQ at:

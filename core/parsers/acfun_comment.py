@@ -62,8 +62,7 @@ class AcFunCommentFeed(SocialCommentFeedBase):
         if not re.sub(r"\[emot=acfun,\d+/\]", "", text, flags=re.I).strip():
             text = ""
         target = str(raw.get("replyToUserName") or "").strip()
-        if target and text:
-            text = f"回复 {target}：{text}"
+        # replyToUserName is relationship metadata, not user-authored content.
         parts = []
         for index, line in enumerate(text.splitlines()):
             if index:
@@ -79,6 +78,7 @@ class AcFunCommentFeed(SocialCommentFeedBase):
             time_text=str(raw.get("postDate") or ""),
             pinned=bool(raw.get("isSticky")),
             like_text=self.count_text(raw.get("likeCount")),
+            reply_to_name=target,
         )
 
     async def _resolve_emotes(self, entries: list[CommentEntry]) -> None:

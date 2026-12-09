@@ -2,7 +2,7 @@
 
 ## 支持的运行方式
 
-仅支持 AstrBot 的 **aiocqhttp / OneBot v11**。推荐通过 AstrBot WebUI 的插件管理器安装仓库，或由管理员按 AstrBot 插件目录规范安装源码。插件不会自动安装系统软件、浏览器或浏览器系统库。
+要求 **Python >=3.11**、AstrBot `>=4.26.0,<5`，仅支持 AstrBot 的 **aiocqhttp / OneBot v11**。推荐通过 AstrBot WebUI 的插件管理器安装仓库，或由管理员按 AstrBot 插件目录规范安装源码。插件不会自动安装系统软件、浏览器或浏览器系统库。
 
 ## 测试目录与安装归档
 

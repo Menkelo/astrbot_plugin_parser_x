@@ -68,13 +68,19 @@ class SocialCommentFeedBase:
 
     @staticmethod
     def _walk_entries(entries: list[CommentEntry]) -> list[CommentEntry]:
-        output = []
+        output, seen = [], set()
         pending = list(entries)
         while pending:
             entry = pending.pop(0)
+            if id(entry) in seen:
+                continue
+            seen.add(id(entry))
             output.append(entry)
             if entry.first_reply is not None:
                 pending.append(entry.first_reply)
+            children = getattr(entry, "replies", None)
+            if isinstance(children, list):
+                pending.extend(children)
         return output
 
     async def _avatar_to_data_uri(self, avatar: str) -> str | None:

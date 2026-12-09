@@ -441,12 +441,16 @@ class XiaoHeiHeParser(BaseParser):
 
     def set_render_service(self, render_service: HtmlRenderService) -> None:
         self.render_service = render_service
-    # 小黑盒有三种分享形态：
-    #   1. www.xiaoheihe.cn/app/bbs/link/{数字}          —— 网页端帖子地址
-    #   2. api.xiaoheihe.cn/v3/bbs/app/api/web/share?...&link_id={十六进制}  —— App 分享
-    #   3. 同上，link_id 是十进制数字
-    # 第 2/3 种以前不匹配，直接被当成普通文本放过去了。
-    @handle("xiaoheihe", r"https?://(?:www\.)?xiaoheihe\.cn/app/bbs/link/(\d+)")
+    # 网页帖子、旧版 API 分享、新版 post_share 均支持数字/十六进制 ID。
+    @handle(
+        "xiaoheihe",
+        r"https?://(?:www\.)?xiaoheihe\.cn/app/bbs/link/([0-9a-fA-F]+)(?=[/?&#\s]|$)",
+    )
+    @handle(
+        "xiaoheihe",
+        r"https?://(?:www\.)?xiaoheihe\.cn/bbs/post_share\?"
+        r"(?:[^\s&#]*&)*link_id=([0-9a-fA-F]+)(?=&|#|\s|$)",
+    )
     @handle(
         "xiaoheihe",
         r"https?://api\.xiaoheihe\.cn/v3/bbs/app/api/web/share\?"
@@ -486,12 +490,10 @@ class XiaoHeiHeParser(BaseParser):
 
         只认平台的文章标记，不以字数、头图或正文图数兜底。
         普通长文字帖即使超过 800 字、少于 3 张图，也不是平台文章。
-        ``is_article=1`` 仍直接拦截；``link_tag=11`` 仍要求有正文，
-        保持已标记文章的既定处理。
+        ``is_article=1`` 也会出现在短图文帖（如 193973610，262 字、
+        link_tag=1）上，不能用它单独判断长文。只拦 link_tag=11 且有正文
+        的文章，保留普通长文字帖的放行策略。
         """
-        # 接口使用 0/1 标记，也兼容字符串数字；"0" 不能按非空字符串判真。
-        if link.get("is_article") in (1, "1"):
-            return True
         try:
             link_tag = int(link.get("link_tag") or 0)
         except (TypeError, ValueError):
@@ -777,7 +779,15 @@ class XiaoHeiHeParser(BaseParser):
             try:
                 parsed = json.loads(raw)
                 if isinstance(parsed, list):
-                    segments = [_Segment(**item) for item in parsed if item]
+                    # 实况图仍用 url 静态图片；忽略 live_url 及其他扩展字段，
+                    # 不让平台新增字段把整帖退回原始 JSON 文本。
+                    segments = [
+                        _Segment(**{
+                            key: value for key, value in item.items()
+                            if key in _Segment.__struct_fields__
+                        })
+                        for item in parsed if isinstance(item, dict) and item
+                    ]
             except (ValueError, TypeError):
                 # 纯文本帖子
                 segments = [_Segment(type="text", text=raw)]

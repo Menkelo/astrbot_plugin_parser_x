@@ -58,6 +58,12 @@ class BiliCommentEntry:
     meta_items: list[str] = field(default_factory=list)
     decor: BiliCommentDecor | None = None
     first_reply: BiliCommentEntry | None = None
+    comment_id: str = ""
+    root_comment_id: str = ""
+    parent_comment_id: str = ""
+    reply_to_comment_id: str = ""
+    reply_to_user_id: str = ""
+    reply_to_name: str = ""
 
 
 @dataclass(slots=True)

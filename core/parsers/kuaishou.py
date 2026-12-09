@@ -183,10 +183,14 @@ class KuaiShouParser(BaseParser):
     @staticmethod
     def _photo_id_from_url(url: str | None) -> str:
         parsed = urlsplit(url or "")
-        if parsed.scheme not in {"http", "https"} or parsed.hostname not in {
+        host = parsed.hostname or ""
+        # Lite shares resolve to rotating *.m.chenzhongtech.com hosts. Keep
+        # the dot boundary; this only extracts an ID, not a comment request host.
+        first_party = host in {
             "kuaishou.com", "www.kuaishou.com", "v.kuaishou.com",
-            "chenzhongtech.com", "v.m.chenzhongtech.com",
-        }:
+            "chenzhongtech.com", "m.chenzhongtech.com",
+        } or host.endswith(".m.chenzhongtech.com")
+        if parsed.scheme not in {"http", "https"} or not first_party:
             return ""
         if match := re.fullmatch(r"/(?:short-video|fw/photo|fw/long-video)/([A-Za-z0-9_-]+)/?", parsed.path):
             return match.group(1)

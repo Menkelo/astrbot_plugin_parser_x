@@ -159,12 +159,27 @@ class TiebaCommentFeed(SocialCommentFeedBase):
             raise ValueError("Tieba comment lists unavailable")
         users = {str(user.get("id")): user for user in users if isinstance(user, dict)}
 
-        def entry(post):
+        def entry(post, *, nested=False, root_id=""):
             user = users.get(str(post.get("author_id")))
             if not user or not post.get("id") or not isinstance(post.get("content"), list):
                 return None
+            parts = post["content"]
+            target_id = target_name = ""
+            # Native linked-user tokens, not a regex on user-authored text.
+            # Keep literal '回复 X:' and ordinary mentions untouched.
+            if (nested and len(parts) >= 3
+                    and all(isinstance(p, dict) and str(p.get("type")) == "0" for p in parts[:3])
+                    and str(parts[0].get("text") or "").strip() == "回复"
+                    and re.fullmatch(r"[1-9][0-9]{0,19}", str(parts[1].get("uid") or ""))
+                    and str(parts[1].get("text") or "").strip()
+                    and not str(parts[1].get("text") or "").lstrip().startswith(("@", "＠"))
+                    and (separator := re.match(r"^[ \t]*[:：][ \t]*", str(parts[2].get("text") or "")))):
+                target_id = str(parts[1]["uid"])
+                target_name = str(parts[1]["text"])
+                remainder = str(parts[2].get("text") or "")[separator.end():]
+                parts = ([{**parts[2], "text": remainder}] if remainder else []) + parts[3:]
             rich, images = [], []
-            for part in post["content"]:
+            for part in parts:
                 if not isinstance(part, dict):
                     continue
                 if str(part.get("type")) == "0":
@@ -184,7 +199,9 @@ class TiebaCommentFeed(SocialCommentFeedBase):
                 avatar=portrait_url(user.get("portrait")),
                 is_up=bool(author_id and str(post.get("author_id")) == author_id)),
                 content=rich, images=images,
-                time_text=self.time_text(post.get("time")))
+                time_text=self.time_text(post.get("time")),
+                comment_id=str(post["id"]), root_comment_id=str(root_id or post["id"]),
+                reply_to_user_id=target_id, reply_to_name=target_name)
 
         candidates, seen = [], set()
         for post in posts[:30]:
@@ -208,7 +225,7 @@ class TiebaCommentFeed(SocialCommentFeedBase):
                 if isinstance(children, list):
                     for child in children[:10]:
                         if isinstance(child, dict) and str(child.get("id")) != identity:
-                            root.first_reply = entry(child)
+                            root.first_reply = entry(child, nested=True, root_id=identity)
                             if root.first_reply:
                                 break
             candidates.append(root)

@@ -1,4 +1,5 @@
 import asyncio
+import re
 import socket
 import time
 from asyncio import Task, create_task
@@ -33,6 +34,9 @@ from .utils import (
 
 P = ParamSpec("P")
 T = TypeVar("T")
+
+_RANGE_SEGMENT_TIMEOUT = 30
+_RANGE_TOTAL_TIMEOUT = 300
 
 # Weak values retain a lock only while an owner or waiter is using it.
 _DESTINATION_LOCKS: WeakValueDictionary[tuple[Any, Path], asyncio.Lock] = (
@@ -154,6 +158,17 @@ class VideoInfo(Struct):
         c = self.channel or "Unknown"
         u = self.uploader or ""
         return f"{c}@{u}" if u else c
+
+
+class _TruncatedDownload(DownloadException):
+    def __init__(self, expected: int | None, downloaded: int, headers):
+        super().__init__(f"下载长度不符: 预期 {expected} 字节，实际 {downloaded} 字节")
+        self.expected = expected
+        # Preserve case-insensitive lookup from real curl/aiohttp Headers.
+        self.headers = {
+            key: headers[key]
+            for key in ("ETag", "Last-Modified") if headers.get(key)
+        }
 
 
 class Downloader:
@@ -387,21 +402,29 @@ class Downloader:
         last_error: Exception | None = None
 
         for attempt in range(max_retries):
-            current_headers = headers.copy()
+            current_headers = {
+                key: value for key, value in headers.items()
+                if key.lower() not in {"accept-encoding", "range", "if-range"}
+            }
+            current_headers["Accept-Encoding"] = "identity"
+            response = None
 
             try:
                 response = await self.session.get(
                     url,
                     headers=current_headers,
+                    accept_encoding="identity",
                     stream=True,
                 )
 
                 if response.status_code >= 400:
                     if response.status_code == 403 and "Referer" in current_headers:
                         current_headers.pop("Referer", None)
+                        await self._close_curl_response(response)
                         response = await self.session.get(
                             url,
                             headers=current_headers,
+                            accept_encoding="identity",
                             stream=True,
                         )
 
@@ -419,9 +442,11 @@ class Downloader:
 
                         if "Referer" in current_headers and not is_strict_referer:
                             current_headers.pop("Referer", None)
+                            await self._close_curl_response(response)
                             response = await self.session.get(
                                 url,
                                 headers=current_headers,
+                                accept_encoding="identity",
                                 stream=True,
                             )
                             content_type = response.headers.get("Content-Type", "")
@@ -442,12 +467,19 @@ class Downloader:
 
                 return file_path
 
+            except _TruncatedDownload as exc:
+                return await self._download_bounded_ranges(
+                    url, file_path, file_name, current_headers, limit, exc
+                )
             except SizeLimitException:
                 await safe_unlink(file_path)
                 raise
 
             except Exception as e:
                 last_error = e
+                failed_response = response if response is not None else getattr(e, "response", None)
+                if failed_response is not None:
+                    await self._close_curl_response(failed_response)
                 await safe_unlink(file_path)
 
                 logger.warning(f"curl_cffi 下载失败，尝试 aiohttp 兜底: {url} | {e}")
@@ -459,6 +491,10 @@ class Downloader:
                         file_name,
                         current_headers,
                         limit,
+                    )
+                except _TruncatedDownload as exc:
+                    return await self._download_bounded_ranges(
+                        url, file_path, file_name, current_headers, limit, exc,
                     )
                 except SizeLimitException:
                     await safe_unlink(file_path)
@@ -483,6 +519,117 @@ class Downloader:
                 await asyncio.sleep(0.6 * (attempt + 1))
 
         raise DownloadException("媒体下载失败")
+
+    async def _download_bounded_ranges(
+        self, url: str, file_path: Path, file_name: str,
+        headers: dict, limit: int, truncated: _TruncatedDownload,
+    ) -> Path:
+        try:
+            async with asyncio.timeout(_RANGE_TOTAL_TIMEOUT):
+                return await self._download_ranges_atomic(
+                    url, file_path, file_name, headers, limit, truncated,
+                )
+        except TimeoutError as exc:
+            raise DownloadException("Range 下载总超时") from exc
+
+    async def _download_ranges_atomic(
+        self, url: str, file_path: Path, file_name: str,
+        headers: dict, limit: int, truncated: _TruncatedDownload,
+    ) -> Path:
+        validators = {
+            key: truncated.headers[key]
+            for key in ("ETag", "Last-Modified") if truncated.headers.get(key)
+        }
+        total = truncated.expected
+        block = 512 * 1024
+        first, total = await self._read_range_segment(
+            url, headers, 0, min(block, total) - 1 if total else block - 1,
+            total, validators, limit,
+        )
+
+        async def chunks():
+            yield first
+            for start in range(block, total, block):
+                payload, _ = await self._read_range_segment(
+                    url, headers, start, min(start + block, total) - 1,
+                    total, validators, limit,
+                )
+                yield payload
+
+        await self._write_chunks_atomic(
+            chunks(), {"Content-Length": str(total)},
+            file_path, file_name, limit,
+        )
+        return file_path
+
+    async def _read_range_segment(
+        self, url: str, headers: dict, start: int, end: int,
+        total: int | None, validators: dict, limit: int,
+    ) -> tuple[bytearray, int]:
+        for attempt in range(3):
+            response = None
+            try:
+                async with asyncio.timeout(_RANGE_SEGMENT_TIMEOUT):
+                    range_headers = {**headers, "Range": f"bytes={start}-{end}"}
+                    etag = validators.get("ETag")
+                    if_range = etag if etag and not etag.startswith("W/") else None
+                    if_range = if_range or validators.get("Last-Modified")
+                    if if_range:
+                        range_headers["If-Range"] = if_range
+                    response = await self.session.get(
+                        url, headers=range_headers, accept_encoding="identity",
+                        stream=True, timeout=_RANGE_SEGMENT_TIMEOUT,
+                    )
+                    if response.status_code in {429, 500, 502, 503, 504}:
+                        raise RequestsError(f"HTTP {response.status_code}")
+                    if response.status_code != 206:
+                        raise DownloadException(f"Range 请求未返回 206: HTTP {response.status_code}")
+                    match = re.fullmatch(
+                        r"bytes (\d+)-(\d+)/(\d+)",
+                        response.headers.get("Content-Range", ""),
+                    )
+                    if not match:
+                        raise DownloadException("Range Content-Range 不符或资源总长变化")
+                    actual_start, actual_end, actual_total = map(int, match.groups())
+                    if (
+                        actual_total <= 0
+                        or (total is not None and actual_total != total)
+                        or actual_start != start
+                        or actual_end != min(end, actual_total - 1)
+                        or actual_end < start
+                    ):
+                        raise DownloadException("Range Content-Range 不符或资源总长变化")
+                    total = actual_total
+                    if limit and total > limit * 1024 * 1024:
+                        raise SizeLimitException(f"媒体大小超过限制({limit}MB)")
+                    if any(response.headers.get(key) != value for key, value in validators.items()):
+                        raise DownloadException("Range 资源校验标识变化或缺失")
+                    if not validators:
+                        validators.update({
+                            key: response.headers[key]
+                            for key in ("ETag", "Last-Modified") if response.headers.get(key)
+                        })
+                    if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                        raise DownloadException("Range 响应不是 identity 编码")
+                    expected = actual_end - start + 1
+                    length = response.headers.get("Content-Length")
+                    if length is not None and length != str(expected):
+                        raise DownloadException("Range Content-Length 不符")
+                    payload = bytearray()
+                    async for chunk in response.aiter_content():
+                        if len(payload) + len(chunk) > expected:
+                            raise DownloadException("Range 响应长度超过请求段")
+                        payload.extend(chunk)
+                    if len(payload) != expected:
+                        raise _TruncatedDownload(expected, len(payload), response.headers)
+                    return payload, total
+            except (_TruncatedDownload, RequestsError, TimeoutError) as exc:
+                if attempt == 2:
+                    raise DownloadException("Range 响应长度不足或传输失败，重试已耗尽") from exc
+            finally:
+                if response is not None:
+                    await self._close_curl_response(response)
+            await asyncio.sleep(0.2 * (attempt + 1))
 
     async def _download_with_aiohttp(
         self,
@@ -581,11 +728,37 @@ class Downloader:
                 if candidate.is_file():
                     candidate.unlink(missing_ok=True)
 
+    @staticmethod
+    async def _close_curl_response(response) -> None:
+        # Async Response.close() would close a pooled curl handle. Signal the
+        # stream instead, then use its async cleanup path.
+        quit_now = getattr(response, "quit_now", None)
+        if quit_now is not None:
+            quit_now.set()
+        caller = asyncio.current_task()
+        cancelling = caller.cancelling() if caller is not None else 0
+        worker = getattr(response, "astream_task", None)
+        if worker is not None and not worker.done():
+            worker.cancel()
+        close = getattr(response, "aclose", None)
+        if close is not None:
+            try:
+                await close()
+            except asyncio.CancelledError:
+                if (
+                    worker is None or not worker.cancelled()
+                    or (caller is not None and caller.cancelling() > cancelling)
+                ):
+                    raise
+
     async def _save_response_to_file(self, response, file_path, file_name, limit_mb):
-        await self._write_chunks_atomic(
-            response.aiter_content(chunk_size=1024 * 1024),
-            response.headers, file_path, file_name, limit_mb,
-        )
+        try:
+            await self._write_chunks_atomic(
+                response.aiter_content(chunk_size=None),
+                response.headers, file_path, file_name, limit_mb,
+            )
+        finally:
+            await self._close_curl_response(response)
 
     async def _write_chunks_atomic(
         self, chunks, headers, file_path: Path, file_name: str, limit_mb: int
@@ -606,12 +779,22 @@ class Downloader:
                 # Bounded synchronous writes avoid executor writes outliving cancellation.
                 with staging.open("xb") as output:
                     downloaded = 0
-                    async for chunk in chunks:
-                        downloaded += len(chunk)
-                        if limit_mb and downloaded > limit_mb * 1024 * 1024:
-                            raise SizeLimitException(f"媒体大小超过限制({limit_mb}MB)")
-                        output.write(chunk)
-                        bar.update(len(chunk))
+                    try:
+                        async for chunk in chunks:
+                            downloaded += len(chunk)
+                            if limit_mb and downloaded > limit_mb * 1024 * 1024:
+                                raise SizeLimitException(f"媒体大小超过限制({limit_mb}MB)")
+                            output.write(chunk)
+                            bar.update(len(chunk))
+                    except (RequestsError, aiohttp.ClientPayloadError) as exc:
+                        if (expected is not None and downloaded < expected) or (
+                            isinstance(exc, aiohttp.ClientPayloadError)
+                            or (isinstance(exc, RequestsError) and exc.code == 18)
+                        ):
+                            raise _TruncatedDownload(expected, downloaded, headers) from exc
+                        raise
+            if expected is not None and downloaded < expected:
+                raise _TruncatedDownload(expected, downloaded, headers)
             if expected is not None and downloaded != expected:
                 raise DownloadException(
                     f"下载长度不符: 预期 {expected} 字节，实际 {downloaded} 字节"

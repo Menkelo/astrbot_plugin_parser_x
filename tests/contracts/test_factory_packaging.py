@@ -67,9 +67,16 @@ def test_wheel_namespace_runtime_resources_and_dependencies(archives):
             "pages/debug/app.js", "pages/debug/style.css", "THIRD_PARTY_NOTICES.md",
             "core/coolapk_emote_files.json", "core/parsers/kuaishou_emotes.json",
             "core/emote_sources.py", "core/emote_runtime.py",
+            "core/xiaohongshu_emote_data.py", "core/parsers/douyin/article.py",
+            "assets/fonts/ParserXUnicodeSymbols.woff2",
         }
         assert {f"{PACKAGE}/{name}" for name in required} <= names
-        assert not any(name.endswith(('xiaohongshu_emote_data.py', 'coolapk_emotes.json')) for name in names)
+        # v0.0.1's 22 XHS static frames were intentionally restored in October;
+        # the unused legacy Coolapk embedded-image dump remains excluded.
+        assert not any(name.endswith('coolapk_emotes.json') for name in names)
+        assert archive.read(f"{PACKAGE}/assets/fonts/ParserXUnicodeSymbols.woff2") == (
+            source / "assets/fonts/ParserXUnicodeSymbols.woff2"
+        ).read_bytes()
         for pattern in ("core/**/*.py", "assets/fonts/*.woff2"):
             paths = list(source.glob(pattern))
             assert paths, pattern
@@ -84,6 +91,8 @@ def test_wheel_namespace_runtime_resources_and_dependencies(archives):
         assert notices == (source / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
         metadata_path = next(n for n in names if n.endswith(".dist-info/METADATA"))
         metadata = BytesParser().parsebytes(archive.read(metadata_path))
+        assert metadata['Version'] == '0.0.2'
+        assert metadata['Requires-Python'] == '>=3.11'
         actual = {
             str(Requirement(value)) for value in metadata.get_all("Requires-Dist", [])
             if Requirement(value).marker is None

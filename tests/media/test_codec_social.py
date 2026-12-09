@@ -5,6 +5,8 @@ from types import SimpleNamespace
 import msgspec
 import pytest
 
+from astrbot_plugin_parser_x.core.data import VideoContent
+from astrbot_plugin_parser_x.core.parsers.base import BaseParser
 from astrbot_plugin_parser_x.core.parsers.xiaohongshu import XiaoHongShuParser, Video
 from astrbot_plugin_parser_x.core.parsers.gallery import motion_url
 from astrbot_plugin_parser_x.core.parsers.douyin import DouyinParser
@@ -48,19 +50,49 @@ def test_gallery_explicit_codec_fields(preference, expected):
 
 
 @pytest.mark.parametrize("preference, expected", [("auto", "default"), ("avc", "default"), ("hevc", "hevc")])
-def test_douyin_result_prefers_existing_hevc_without_request(tmp_path, preference, expected):
+def test_douyin_result_prefers_existing_hevc_without_request(tmp_path, monkeypatch, preference, expected):
+    calls = []
+    output = tmp_path / f"{expected}.mp4"
+
     class Downloader:
-        def download_video(self, url, **kwargs):
-            return url
+        async def download_video(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return output
+
+        def download_img(self, *args, **kwargs):
+            pytest.fail("codec selection must not download an image")
+
+    async def no_network(*args, **kwargs):
+        pytest.fail("existing video source must not request metadata or browser refresh")
+
+    def no_client(_parser):
+        pytest.fail("offline codec regression must not open an HTTP client")
+
+    monkeypatch.setattr(BaseParser, "client", property(no_client))
     parser = DouyinParser({"cache_dir": str(tmp_path), "performance": {"video_codec": preference}}, Downloader())
-    parser.create_video_content = lambda url, *args: SimpleNamespace(url=url)
+    monkeypatch.setattr(parser, "http_get", no_network)
+    monkeypatch.setattr(parser, "_fetch_video_browser", no_network)
     raw = {"desc": "post", "create_time": 0, "author": {"nickname": "author"},
            "aweme_id": "123", "video": {
                "play_addr": {"url_list": ["https://cdn.example/default.mp4"]},
                "bit_rate": [{"is_h265": 1, "play_addr": {"url_list": ["https://cdn.example/hevc.mp4"]}}],
            }}
-    result = asyncio.run(parser._build_result_from_aweme(raw, "123"))
-    assert result.contents[0].url == f"https://cdn.example/{expected}.mp4"
+
+    async def run():
+        result = await parser._build_result_from_aweme(raw, "123")
+        assert len(result.contents) == 1
+        content = result.contents[0]
+        assert isinstance(content, VideoContent)
+        # The real parser now supplies a candidate-download Task, not a source URL.
+        # Resolve it in the same loop so cancellation cannot hide selection failures.
+        assert await content.get_path() == output
+        assert content.cover is None
+        assert calls == [(f"https://cdn.example/{expected}.mp4", {
+            "video_name": "douyin_123.mp4",
+            "ext_headers": {**parser.ios_headers, "Referer": "https://www.douyin.com/"},
+        })]
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("preference", ["auto", "avc", "hevc"])

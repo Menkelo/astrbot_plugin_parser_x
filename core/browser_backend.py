@@ -43,6 +43,12 @@ FONT_FAMILY = "Noto Sans SC"
 #: 字重 → 文件名。卡片只用得到 400（正文）与 700（加粗），其余字重由浏览器合成。
 _FONT_FILES = {400: "NotoSansSC-400.woff2", 700: "NotoSansSC-700.woff2"}
 
+# U+12219 / U+1242B (Cuneiform) occur in real user nicknames and are absent from CJK fonts.
+# The tiny OFL subset is scoped to nicknames; ordinary Chinese stays Noto Sans SC.
+SYMBOL_FONT_FAMILY = "Parser X Unicode Symbols"
+SYMBOL_FONT_FILE = "ParserXUnicodeSymbols.woff2"
+SYMBOL_FONT_UNICODE_RANGE = "U+12219,U+1242B"
+
 #: 内联样式块的 id，同时用作「是否已注入」的幂等判据。
 FONT_STYLE_ID = "parser-x-font-faces"
 
@@ -72,11 +78,24 @@ def _font_face_css() -> str:
             f"src:url(data:font/woff2;base64,{payload}) format('woff2')}}"
         )
 
-    if rules:
+    primary_count = len(rules)
+    symbol_path = PLUGIN_FONT_DIR / SYMBOL_FONT_FILE
+    if symbol_path.is_file():
+        payload = base64.b64encode(symbol_path.read_bytes()).decode("ascii")
+        rules.append(
+            f"@font-face{{font-family:'{SYMBOL_FONT_FAMILY}';font-style:normal;"
+            f"font-weight:100 900;font-display:block;"
+            f"unicode-range:{SYMBOL_FONT_UNICODE_RANGE};"
+            f"src:url(data:font/woff2;base64,{payload}) format('woff2')}}"
+        )
+    else:
+        missing.append(SYMBOL_FONT_FILE)
+
+    if primary_count:
         size = sum((PLUGIN_FONT_DIR / n).stat().st_size for n in _FONT_FILES.values() if (PLUGIN_FONT_DIR / n).is_file())
         logger.info(
             f"Parser X 使用插件自带字体内联渲染：{FONT_FAMILY}"
-            f"（{len(rules)} 个字重，{size / 1024 / 1024:.1f} MB）"
+            f"（{primary_count} 个字重，{size / 1024 / 1024:.1f} MB）"
         )
     if missing:
         logger.warning(
@@ -254,4 +273,4 @@ class LocalRenderBackend:
                     logger.debug("Parser X 本地渲染页面关闭失败", exc_info=True)
 
 
-__all__ = ["LocalRenderBackend", "PLUGIN_FONT_DIR", "FONT_FAMILY"]
+__all__ = ["LocalRenderBackend", "PLUGIN_FONT_DIR", "FONT_FAMILY", "SYMBOL_FONT_FAMILY"]

@@ -172,14 +172,19 @@ def test_disabled_settings_do_not_make_requests():
     assert calls == []
 
 
-def test_reply_target_is_structural_prefix_and_not_lost():
+@pytest.mark.parametrize("text, expected", [
+    ("这个细节很重要", "这个细节很重要"),
+    ("回复 @某人：这个细节很重要", "回复 @某人:这个细节很重要"),
+])
+def test_reply_target_is_metadata_without_inventing_or_stripping_body(text, expected):
     feed, _ = make_feed([{
         "result": 0, "rootComments": [raw()],
-        "subCommentsMap": {"1": {"subComments": [raw(2, "这个细节很重要", replyToUserName="某人")]}},
+        "subCommentsMap": {"1": {"subComments": [raw(2, text, replyToUserName="某人")]}},
     }])
     reply = asyncio.run(feed.fetch_document("42")).entries[0].first_reply
     assert reply is not None
-    assert "某人" in "".join(part.text for part in reply.content)
+    assert reply.reply_to_name == "某人"
+    assert "".join(part.text for part in reply.content) == expected
 
 
 def test_missing_ids_do_not_drop_unrelated_roots():

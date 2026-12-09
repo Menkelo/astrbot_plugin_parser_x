@@ -10,11 +10,21 @@ def test_normal_mentions_preserved(text):
     assert _text(result[0])==text
 
 
-def test_reply_prefix_removed_without_touching_body_mentions():
-    entry=_entry('')
-    entry.content=[CommentRichPart('text','回复 '),CommentRichPart('highlight','@原用户'),CommentRichPart('text','：@另一个用户 这段分析是对的')]
-    result=asyncio.run(_filter().apply([entry],limit=10))
-    assert _text(result[0])=='@另一个用户 这段分析是对的'
+def test_unproven_reply_prefix_and_body_mentions_are_both_preserved():
+    entry = _entry('')
+    entry.content = [
+        CommentRichPart('text', '回复 '),
+        CommentRichPart('highlight', '@原用户'),
+        CommentRichPart('text', '：@另一个用户 这段分析是对的'),
+    ]
+    result = asyncio.run(_filter().apply([entry], limit=10))
+    assert len(result) == 1
+    assert _text(result[0]) == '回复 @原用户:@另一个用户 这段分析是对的'
+    assert result[0].content == [
+        CommentRichPart('text', '回复 '),
+        CommentRichPart('highlight', '@原用户'),
+        CommentRichPart('text', ':@另一个用户 这段分析是对的'),
+    ]
 
 @pytest.mark.parametrize('text',['@甲','@甲 @乙','@甲 快来看','@甲 @乙 快看！'])
 def test_pure_summons_still_filtered(text):

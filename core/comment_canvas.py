@@ -69,6 +69,13 @@ class CommentEntry:
     replies: list[CommentEntry] = field(default_factory=list)
     # Source-side comment id, kept so a feed can fetch nested replies lazily.
     comment_id: str = ""
+    # Container/root identity and actual addressed user are different concepts.
+    # Empty means unavailable; never infer an addressed user from the root author.
+    root_comment_id: str = ""
+    parent_comment_id: str = ""
+    reply_to_comment_id: str = ""
+    reply_to_user_id: str = ""
+    reply_to_name: str = ""
 
 
 @dataclass(slots=True)

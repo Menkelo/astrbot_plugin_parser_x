@@ -13,6 +13,8 @@ from ...card_flow import apply_author_block, build_card_extra
 from ...comment_settings import CommentSettings
 from ...data import DynamicContent, GraphicsContent, ImageContent, VideoContent
 from ...download import Downloader
+from ...exception import DownloadException, DownloadLimitException
+from .media import video_urls
 from ...html_renderer import HtmlRenderService
 from ...utils import cookies_str_to_netscape
 from ...nonwork_guard import is_nonwork_url
@@ -33,6 +35,9 @@ from .extractor import (
 if TYPE_CHECKING:
     from ...data import ParseResult
 
+
+# At most eight URLs per source, one refresh; this budget covers all attempts.
+VIDEO_DOWNLOAD_TIMEOUT_SECONDS = 300
 
 # 图文作品里单条幻灯片的类型：2=静态图，4=视频。
 # 注意：实况图（Live Photo）的 clip_type 也可能是 4，所以判定视频幻灯片
@@ -99,6 +104,7 @@ class DouyinParser(BaseParser):
         self.comment_limit = comment_settings.display_count
         self.comment_timeout = comment_settings.timeout
         self.render_service = HtmlRenderService.from_config(config)
+        self._article_browser_limit = asyncio.Semaphore(1)
         self.comment_feed = DouyinCommentFeed(
             self,
             limit=self.comment_limit,
@@ -461,6 +467,8 @@ class DouyinParser(BaseParser):
             keyword, m = None, None
 
         if keyword and m:
+            if keyword == "article":
+                return await self.parse(keyword, m)
             try:
                 return await self.parse(keyword, m)
             except SkipParseException:
@@ -498,6 +506,20 @@ class DouyinParser(BaseParser):
             raise ParseException("未能从链接中提取抖音视频 ID(modal_id)")
         return await self._parse_by_id_fallback(vid)
 
+    @handle("抖音", r"长按复制打开抖音[，,]\s*即可阅读文章\s*[ˇ※]{1,4}(?P<share_code>[A-Za-z0-9]{8,32})[ˇ※]{1,4}")
+    async def _article_share_code(self, searched: re.Match[str]):
+        if any(keyword == "article" and pattern.search(searched.string)
+               for keyword, pattern in self._key_patterns):
+            raise SkipParseException()
+        raise ParseException("这是一条抖音文章口令，当前无法可靠转换成真实文章链接，请在 App 打开后发送 douyin.com/article/数字ID 的完整文章链接")
+
+    @handle(
+        "article",
+        r"(?<![A-Za-z0-9_./:@-])(?:https?://)?(?:www\.)?douyin\.com/article/(?P<vid>\d+)(?=[/?#\s]|$)",
+    )
+    async def _parse_article(self, searched: re.Match[str]):
+        return await self.parse_article(searched.group("vid"))
+
     @handle("douyin", r"douyin\.com/(?P<ty>video|note)/(?P<vid>\d+)")
     @handle("iesdouyin", r"iesdouyin\.com/share/(?P<ty>slides|video|note)/(?P<vid>\d+)")
     @handle("m.douyin", r"m\.douyin\.com/share/(?P<ty>slides|video|note)/(?P<vid>\d+)")
@@ -527,6 +549,158 @@ class DouyinParser(BaseParser):
             return await self._ytdlp_fallback(vid)
 
         return await self._enrich_gallery_video_slides(result, vid)
+
+    def _build_article_result(self, aweme: dict, vid: str):
+        from .article import article_parts
+
+        title, flow, images = article_parts(aweme, vid)
+        owner = aweme.get("author") if isinstance(aweme.get("author"), dict) else {}
+        avatar = first_media_url(owner.get("avatar_thumb") or owner.get("avatar_medium"))
+        timestamp = aweme.get("create_time") or aweme.get("createTime") or 0
+        extra = build_card_extra(
+            flow,
+            extra=self._comment_extra(vid, title=title, cover=images[0] if images else None, owner=owner),
+        )
+        extra = apply_author_block(extra, avatar=avatar, timestamp=timestamp)
+        return self.result(
+            title=title,
+            author=self.create_author(str(owner.get("nickname") or "抖音作者"), avatar),
+            contents=self._create_image_contents_with_headers(images, self.ios_headers),
+            timestamp=timestamp,
+            url=f"https://www.douyin.com/article/{vid}",
+            extra=extra,
+        )
+
+    async def parse_article(self, vid: str):
+        if not re.fullmatch(r"\d+", vid):
+            raise ParseException("抖音文章需要真实数字作品 ID，不能将分享口令当作链接")
+        if self.cookies:
+            try:
+                return self._build_article_result(await self._fetch_article_api(vid), vid)
+            except ParseException:
+                pass
+        try:
+            return self._build_article_result(await self._fetch_article_browser(vid), vid)
+        except ParseException:
+            raise
+        except Exception as exc:
+            raise ParseException("抖音网页端未返回完整文章，请在官方 App 内查看") from exc
+
+    async def _fetch_article_browser(self, vid: str, *, timeout: float = 25):
+        """Capture a verified official detail response in an isolated, logged-out context."""
+        from .article import article_parts
+
+        context = page = None
+        tasks: set[asyncio.Task] = set()
+        future = asyncio.get_running_loop().create_future()
+        allowed_domains = (
+            "douyin.com", "douyinstatic.com", "douyinpic.com", "byteimg.com",
+            "bytedance.com", "bytedance.net", "bytednsdoc.com", "pstatp.com",
+            "snssdk.com", "bytetcc.com", "douyincdn.com", "amemv.com", "bytegoofy.com",
+        )
+
+        async def route(request_route):
+            request = request_route.request
+            try:
+                parsed = urlparse(request.url)
+                host = (parsed.hostname or "").lower()
+                allowed = (parsed.scheme == "https" and parsed.port in (None, 443)
+                           and not parsed.username and not parsed.password
+                           and any(host == domain or host.endswith("." + domain)
+                                   for domain in allowed_domains))
+            except ValueError:
+                allowed = False
+            if (not allowed or request.method not in ("GET", "HEAD", "OPTIONS")
+                    or "/set/" in parsed.path.lower() or "/user/settings" in parsed.path.lower()):
+                await request_route.abort()
+            else:
+                await request_route.continue_()
+
+        async def capture(response):
+            try:
+                raw = await response.body()
+                if len(raw) > 2 * 1024 * 1024:
+                    return
+                payload = msgspec.json.decode(raw)
+                if not isinstance(payload, dict) or payload.get("status_code") != 0:
+                    return
+                aweme = payload.get("aweme_detail")
+                if not isinstance(aweme, dict):
+                    return
+                article_parts(aweme, vid)
+                if not future.done():
+                    future.set_result(aweme)
+            except (ParseException, msgspec.DecodeError, ValueError):
+                pass
+            except Exception:
+                # A closed context or unavailable response body is not a successful article.
+                pass
+
+        def on_response(response):
+            if future.done() or len(tasks) >= 4:
+                return
+            try:
+                parsed = urlparse(response.url)
+                query = parse_qs(parsed.query, max_num_fields=100)
+                if (response.status != 200 or parsed.scheme != "https"
+                        or parsed.hostname != "www.douyin.com" or parsed.port not in (None, 443)
+                        or parsed.username or parsed.password
+                        or parsed.path != "/aweme/v1/web/aweme/detail/"
+                        or query.get("aweme_id") != [vid]):
+                    return
+            except ValueError:
+                return
+            task = asyncio.create_task(capture(response))
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+        try:
+            async with asyncio.timeout(timeout):
+                async with self._article_browser_limit:
+                    browser = await self.render_service.get_browser()
+                    context = await browser.new_context(locale="zh-CN", service_workers="block")
+                    await context.route("**/*", route)
+                    page = await context.new_page()
+                    page.on("response", on_response)
+                    try:
+                        await page.goto(f"https://www.douyin.com/article/{vid}", wait_until="domcontentloaded", timeout=15000)
+                    except Exception:
+                        if not future.done():
+                            raise ParseException("抖音文章网页加载失败，请在官方 App 内查看")
+                    return await future
+        except TimeoutError as exc:
+            raise ParseException("抖音网页端未返回完整文章（可能需要安全验证），请在官方 App 内查看") from exc
+        finally:
+            if page is not None:
+                page.remove_listener("response", on_response)
+            for task in tuple(tasks):
+                task.cancel()
+            if tasks:
+                await asyncio.gather(*tuple(tasks), return_exceptions=True)
+            if context is not None:
+                await context.close()
+
+    async def _fetch_article_api(self, vid: str):
+        if not self.cookies:
+            raise ParseException("抖音文章 detail API 需要有效网页环境")
+        response = await self.http_get(
+            "https://www.douyin.com/aweme/v1/web/aweme/detail/",
+            params={"aweme_id": vid, "aid": "6383"},
+            headers={**self.headers, "Referer": f"https://www.douyin.com/article/{vid}", "Cookie": self.cookies},
+            allow_redirects=False, timeout=8, retries=1,
+        )
+        if response.status_code != 200:
+            raise ParseException(f"抖音文章接口请求失败（HTTP {response.status_code}）")
+        try:
+            payload = msgspec.json.decode(response.text)
+        except (msgspec.DecodeError, ValueError) as exc:
+            raise ParseException("抖音文章接口未返回有效数据") from exc
+        if not isinstance(payload, dict) or payload.get("status_code") != 0:
+            raise ParseException("抖音文章接口未返回有效作品")
+        aweme = payload.get("aweme_detail")
+        if not isinstance(aweme, dict):
+            raise ParseException("抖音文章接口未返回文章详情")
+        return aweme
 
     async def _parse_by_id_fallback(self, vid: str):
         # video / note 两种类型 × m / iesdouyin 两个域名，共 4 个候选。
@@ -789,11 +963,56 @@ class DouyinParser(BaseParser):
                 )
         return contents
 
+    async def _download_video_candidates(self, aweme: dict, vid: str, headers: dict):
+        try:
+            async with asyncio.timeout(VIDEO_DOWNLOAD_TIMEOUT_SECONDS):
+                return await self._download_video_sources(aweme, vid, headers)
+        except TimeoutError as exc:
+            raise DownloadException("抖音视频候选下载超时") from exc
+
+    async def _download_video_sources(self, aweme: dict, vid: str, headers: dict):
+        last_error = None
+        attempted = set()
+        for source_round in range(2):
+            for url in video_urls(aweme.get("video"), codec_preference(self.config)):
+                if url in attempted:
+                    continue
+                attempted.add(url)
+                try:
+                    return await self.downloader.download_video(
+                        url, video_name=f"douyin_{vid}.mp4",
+                        ext_headers={**headers, "Referer": "https://www.douyin.com/"},
+                    )
+                except DownloadLimitException:
+                    raise
+                except DownloadException as exc:
+                    last_error = exc
+            if source_round == 0:
+                try:
+                    fresh = await self._fetch_video_browser(vid)
+                except (ParseException, DownloadException) as exc:
+                    raise last_error or DownloadException("抖音官网未返回可用的视频地址") from exc
+                if (not isinstance(fresh, dict)
+                        or str(fresh.get("aweme_id") or fresh.get("awemeId")) != vid
+                        or fresh.get("images") or fresh.get("image_post_info")
+                        or not video_urls(fresh.get("video"), codec_preference(self.config))):
+                    raise DownloadException("抖音官网视频详情与原作品不一致")
+                aweme = fresh
+                # Logged-out frontend media needs Referer, not the user's account cookie.
+                headers = {key: value for key, value in headers.items() if key.lower() != "cookie"}
+        raise last_error or DownloadException("未找到可用的抖音视频地址")
+
+    async def _fetch_video_browser(self, vid: str, *, timeout: float = 25):
+        from .media import capture_video_aweme
+        return await capture_video_aweme(self.render_service, self._article_browser_limit, vid, timeout=timeout)
+
     async def _build_result_from_aweme(self, aweme: dict, vid: str, *, media_headers=None):
         """从单个 aweme dict 构建 ParseResult，SSR 与 detail API 共用。"""
         from .video import VideoData
 
         meta = msgspec.convert(aweme, VideoData)
+        if meta.id and vid and str(meta.id) != str(vid):
+            raise ParseException("抖音视频详情ID与请求作品ID不一致")
 
         headers = media_headers or self.ios_headers
         contents = []
@@ -807,10 +1026,9 @@ class DouyinParser(BaseParser):
             contents.extend(gallery)
 
         elif video_url and self._is_video_like_url(video_url):
-            task = self.downloader.download_video(
-                video_url,
-                video_name=f"douyin_{meta.id or vid}.mp4",
-                ext_headers=headers,
+            task = asyncio.create_task(
+                self._download_video_candidates(aweme, meta.id or vid, headers),
+                name=f"douyin_video_candidates | {meta.id or vid}",
             )
             contents.append(
                 self.create_video_content(

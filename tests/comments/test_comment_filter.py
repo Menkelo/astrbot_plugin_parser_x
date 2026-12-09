@@ -107,22 +107,23 @@ def test_balanced_mentions_keep_real_text_and_drop_summons():
 
     assert [_text(entry) for entry in result] == [
         "@作者 这个方法确实有效",
-        "这个方法也有效",
+        "回复 @某人:这个方法也有效",
     ]
 
 
-def test_strict_mentions_ignore_structural_reply_prefix_only():
+def test_strict_mentions_reject_unproven_reply_prefix_and_body_mentions():
     result = asyncio.run(
         _filter(_settings(mention_mode="strict", qrcode=False)).apply(
             [
                 _entry("回复 @某人：正常回复"),
                 _entry("正文里 @某人 提醒一下"),
+                _entry("回复：没有提及用户的正文"),
             ],
             limit=10,
         )
     )
 
-    assert [_text(entry) for entry in result] == ["正常回复"]
+    assert [_text(entry) for entry in result] == ["回复:没有提及用户的正文"]
 
 
 def test_ad_filter_uses_combinations_instead_of_single_keywords():

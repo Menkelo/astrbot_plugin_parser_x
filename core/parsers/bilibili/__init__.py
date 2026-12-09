@@ -4,6 +4,7 @@ import time
 from pathlib import Path
 from re import Match
 from typing import ClassVar
+from urllib.parse import urlparse
 
 from astrbot.api import logger
 from astrbot.core.config.astrbot_config import AstrBotConfig
@@ -110,8 +111,8 @@ class BilibiliParser(BaseParser):
 
     # region 路由
 
-    @handle("b23.tv", r"(?:https?://)?b23\.tv/[A-Za-z\d\._?%&+\-=/#]+")
-    @handle("bili2233", r"(?:https?://)?bili2233\.cn/[A-Za-z\d\._?%&+\-=/#]+")
+    @handle("b23.tv", r"(?<![A-Za-z0-9_./:@-])(?:https?://)?b23\.tv/[A-Za-z\d\._?%&+\-=/#]+")
+    @handle("bili2233", r"(?<![A-Za-z0-9_./:@-])(?:https?://)?bili2233\.cn/[A-Za-z\d\._?%&+\-=/#]+")
     async def _parse_short_link(self, searched: Match[str]):
         raw = searched.group(0)
         url = raw if raw.startswith(("http://", "https://")) else f"https://{raw}"
@@ -130,10 +131,26 @@ class BilibiliParser(BaseParser):
 
         return await self.parse_with_redirect(url)
 
+    @handle(
+        "mall.bilibili.com",
+        r"(?<![A-Za-z0-9_./:@-])(?:https?://)?mall\.bilibili\.com(?:/[^\s]*)?(?=[\s]|$)",
+    )
+    async def _skip_mall(self, searched: Match[str]):
+        """会员购/商品页不是视频作品，直链与短链落点均静默忽略。"""
+        raise SkipParseException("B站商品链接不解析")
+
+    @handle(
+        "bangumi/play/",
+        r"(?<![A-Za-z0-9_./:@-])(?:https?://)?(?:www\.|m\.)?bilibili\.com/(?:(?:zh-Hans|zh-Hant|en)/)?bangumi/play/(?:ep|ss)\d+(?:[/?#][^\s]*)?",
+    )
+    async def _skip_pgc(self, searched: Match[str]):
+        """PGC/OGV（番剧、电影、电视剧）不解析，也不发送失败提示。"""
+        raise SkipParseException("B站PGC/OGV不解析")
+
     @handle("BV", r"^(?P<bvid>BV[0-9a-zA-Z]{10})(?:\s)?(?P<page_num>\d{1,3})?$")
     @handle(
         "/BV",
-        r"(?:https?://)?(?:www\.|m\.)?bilibili\.com/(?:video/)?(?P<bvid>BV[0-9a-zA-Z]{10})(?:[/?#][^\s]*)?",
+        r"(?<![A-Za-z0-9_./:@-])(?:https?://)?(?:www\.|m\.)?bilibili\.com/(?:(?:zh-Hans|zh-Hant|en)/)?(?:video/)?(?P<bvid>BV[0-9a-zA-Z]{10})(?:[/?#][^\s]*)?",
     )
     async def _parse_bv(self, searched: Match[str]):
         bvid = str(searched.group("bvid"))
@@ -149,7 +166,7 @@ class BilibiliParser(BaseParser):
     @handle("av", r"^av(?P<avid>\d{6,})(?:\s)?(?P<page_num>\d{1,3})?$")
     @handle(
         "/av",
-        r"(?:https?://)?(?:www\.|m\.)?bilibili\.com/(?:video/)?av(?P<avid>\d{6,})(?:[/?#][^\s]*)?",
+        r"(?<![A-Za-z0-9_./:@-])(?:https?://)?(?:www\.|m\.)?bilibili\.com/(?:(?:zh-Hans|zh-Hant|en)/)?(?:video/)?av(?P<avid>\d{6,})(?:[/?#][^\s]*)?",
     )
     async def _parse_av(self, searched: Match[str]):
         avid = int(searched.group("avid"))
@@ -179,6 +196,22 @@ class BilibiliParser(BaseParser):
     def _is_live_url(cls, url: str | None) -> bool:
         """B站直播间地址。直播解析已移除，命中时静默跳过。"""
         return "live.bilibili.com" in (url or "").lower()
+
+    @staticmethod
+    def _is_pgc_redirect(raw_info: dict) -> bool:
+        """view API 的番剧跳转才是PGC信号；is_stein_gate仅表示互动UGC。"""
+        redirect_url = raw_info.get("redirect_url")
+        if not isinstance(redirect_url, str):
+            return False
+        parsed = urlparse(redirect_url)
+        return (
+            parsed.scheme in {"http", "https"}
+            and parsed.hostname in {"bilibili.com", "www.bilibili.com", "m.bilibili.com"}
+            and re.fullmatch(
+                r"/(?:(?:zh-Hans|zh-Hant|en)/)?bangumi/play/(?:ep|ss)\d+/?",
+                parsed.path,
+            ) is not None
+        )
 
     @classmethod
     def search_url(cls, url: str):
@@ -671,6 +704,9 @@ class BilibiliParser(BaseParser):
         except Exception as e:
             logger.error(f"[Bilibili] get_info error: {e}")
             raise bili_api_parse_exc(e, "稿件") from e
+
+        if self._is_pgc_redirect(raw_info):
+            raise SkipParseException("B站PGC/OGV不解析")
 
         video_info = convert(raw_info, VideoInfo)
         page_info = video_info.extract_info_with_page(page_num)

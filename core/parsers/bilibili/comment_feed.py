@@ -645,14 +645,123 @@ class BiliCommentFeed:
             fan_medal=None if is_up else self._fan_medal(member),
         )
 
+    @staticmethod
+    def _positive_id(value: object) -> str:
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            return ""
+        text = str(value)
+        if not text.isascii() or not text.isdigit() or len(text) > 32:
+            return ""
+        return str(int(text)) if int(text) > 0 else ""
+
+    @classmethod
+    def _native_id(cls, item: dict, key: str) -> str:
+        values: list[str] = []
+        for field in (key, f"{key}_str"):
+            raw = item.get(field)
+            if raw is None or raw == "":
+                continue
+            value = cls._positive_id(raw)
+            if not value:
+                return ""
+            values.append(value)
+        if not values or any(value != values[0] for value in values):
+            return ""
+        return values[0]
+
+    @classmethod
+    def _reply_member_index(
+        cls, items: list[dict], *, oid: str = "", type_: str = "", root: str = ""
+    ) -> dict[str, str]:
+        result: dict[str, str] = {}
+        pending = list(items)
+        seen: set[int] = set()
+        while pending:
+            item = pending.pop()
+            if not isinstance(item, dict) or id(item) in seen:
+                continue
+            seen.add(id(item))
+            member = item.get("member") or {}
+            if isinstance(member, dict):
+                rpid, mid = cls._native_id(item, "rpid"), cls._native_id(member, "mid")
+                item_oid = cls._native_id(item, "oid")
+                item_type = cls._native_id(item, "type")
+                item_root = cls._native_id(item, "root") or rpid
+                if ((oid and item_oid != oid) or (type_ and item_type != type_)
+                        or (root and item_root != root)):
+                    if rpid:
+                        result[rpid] = ""
+                    mid = ""
+                if rpid and mid:
+                    if rpid not in result:
+                        result[rpid] = mid
+                    elif result[rpid] != mid:
+                        # Keep ambiguity sticky; never let iteration order choose a target.
+                        result[rpid] = ""
+            replies = item.get("replies")
+            if isinstance(replies, list):
+                pending.extend(replies)
+        return result
+
+    @classmethod
+    def _reply_body(
+        cls, item: dict, *, nested: bool, reply_members: dict[str, str]
+    ) -> tuple[dict, dict[str, str]]:
+        content = item.get("content") or {}
+        rpid, root, parent = (cls._native_id(item, key) for key in ("rpid", "root", "parent"))
+        targets = {"comment_id": rpid, "root_comment_id": root,
+                   "parent_comment_id": parent, "reply_to_comment_id": parent,
+                   "reply_to_user_id": "", "reply_to_name": ""}
+        # Bili's observed native protocol, not a cross-platform text regex:
+        # nonzero relation + parent_reply_member + matching linked mention UID.
+        member = item.get("parent_reply_member")
+        if not nested or not root or not parent or parent == rpid or not isinstance(member, dict):
+            return content, targets
+        mid = cls._native_id(member, "mid")
+        raw_name = member.get("name")
+        if not mid or not isinstance(raw_name, str) or not raw_name:
+            return content, targets
+        if parent in reply_members and reply_members[parent] != mid:
+            return content, targets
+        name = unescape(raw_name)
+        targets.update(reply_to_user_id=mid, reply_to_name=name)
+        linked: list[str] = []
+        for key in ("at_name_to_mid", "at_name_to_mid_str"):
+            mapping = content.get(key)
+            if mapping is None:
+                continue
+            if not isinstance(mapping, dict):
+                return content, targets
+            matches = [cls._positive_id(value) for label, value in mapping.items()
+                       if isinstance(label, str) and unescape(label) == name]
+            if not matches:
+                return content, targets
+            linked.extend(matches)
+        if not linked or any(value != mid for value in linked):
+            return content, targets
+        # Slice raw API text; _rich_text owns the single HTML-unescape pass.
+        message = str(content.get("message") or "")
+        for label in (raw_name, name):
+            prefix = f"回复 @{label} :"
+            if message.startswith(prefix):
+                return {**content, "message": message[len(prefix):]}, targets
+        return content, targets
+
     def adapt_comment(
         self,
         item: dict,
         owner_mid: str | int | None = None,
         *,
         nested: bool = False,
+        reply_members: dict[str, str] | None = None,
     ) -> BiliCommentEntry | None:
-        content = item.get("content") or {}
+        if reply_members is None:
+            reply_members = self._reply_member_index(
+                [item], oid=self._native_id(item, "oid"),
+                type_=self._native_id(item, "type"),
+                root=self._native_id(item, "root") or self._native_id(item, "rpid"),
+            )
+        content, targets = self._reply_body(item, nested=nested, reply_members=reply_members)
         rich_text = self._rich_text(content)
         images = self._images(content)
         if not rich_text and not images:
@@ -673,6 +782,7 @@ class BiliCommentFeed:
                     replies[0],
                     owner,
                     nested=True,
+                    reply_members=reply_members,
                 )
         return BiliCommentEntry(
             author=self._author(item, owner, nested=nested),
@@ -701,6 +811,7 @@ class BiliCommentFeed:
             ],
             decor=None if nested else self._decor(item),
             first_reply=first_reply,
+            **targets,
         )
 
     @staticmethod

@@ -66,9 +66,6 @@ class _MutableReport:
 _ZERO_WIDTH_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060\ufeff]")
 _SPACE_RE = re.compile(r"[ \t\f\v\u00a0\u3000]+")
 _MENTION_RE = re.compile(r"(?<![\w@])[@＠][ \t]*[^\s@＠，。！？、,:：；;]{1,32}")
-_STRUCTURAL_REPLY_RE = re.compile(
-    r"^\s*回复\s*[@＠][ \t]*[^\s@＠，。！？、,:：；;]{1,32}\s*[:：]\s*"
-)
 _URL_RE = re.compile(
     r"(?i)(?:https?://|www\.)[^\s]+|"
     r"\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
@@ -220,7 +217,8 @@ def _ad_score(value: str, mention_count: int) -> tuple[int, bool]:
 
 
 def _clean_mentions(value: str, mode: str) -> tuple[str, int, bool]:
-    value = _STRUCTURAL_REPLY_RE.sub("", value, count=1)
+    # Source adapters separate proven UI structure before generic filtering.
+    # Text beginning with '回复 @...' alone is not relationship evidence.
     matches = list(_MENTION_RE.finditer(value))
     count = len(matches)
     if not count or mode == "off":
@@ -236,55 +234,6 @@ def _clean_mentions(value: str, mode: str) -> tuple[str, int, bool]:
     should_drop = not meaningful or pure_call
     # Mention-free text is only a classification probe, not replacement content.
     return value, count, should_drop
-
-
-def _strip_structural_reply_prefix(content: list[RichPartLike]) -> None:
-    output = []
-    # Match the leading structure across rich parts, then consume its span in
-    # place. Rebuilding from plain text would lose body highlights/emotes/URLs.
-    prefix_parts = []
-    for part in content:
-        # Rich media is a body boundary, including images without alt text.
-        # Never let the regex's trailing whitespace jump across such a part.
-        if part.kind == "emote" or (part.url and not part.text):
-            break
-        prefix_parts.append(part)
-    prefix = _STRUCTURAL_REPLY_RE.match(_plain_text(prefix_parts))
-    prefix_remaining = prefix.end() if prefix else 0
-    for part in content:
-        if prefix_remaining:
-            size = 1 if part.kind == "line-break" else len(str(part.text or ""))
-            if size <= prefix_remaining:
-                prefix_remaining -= size
-                continue
-            part = replace(part, text=str(part.text or "")[prefix_remaining:])
-            prefix_remaining = 0
-        if part.kind == "line-break":
-            output.append(part)
-            continue
-        if part.kind == "emote" or part.url:
-            output.append(part)
-            continue
-
-        text = str(part.text or "")
-        text = _clean_fragment(text)
-        if text.strip():
-            output.append(replace(part, text=text))
-
-    while output and output[0].kind == "line-break":
-        output.pop(0)
-    while output and output[-1].kind == "line-break":
-        output.pop()
-    for index, part in enumerate(output):
-        if part.kind == "line-break" or part.kind == "emote" or part.url:
-            continue
-        cleaned = re.sub(r"^[\s,，、:：;；.!！?？~～…·]+", "", part.text)
-        if cleaned:
-            output[index] = replace(part, text=cleaned)
-        else:
-            output.pop(index)
-        break
-    content[:] = output
 
 
 class CommentFilter:
@@ -374,7 +323,6 @@ class CommentFilter:
 
     def _filter_text(self, entry: EntryT) -> tuple[str | None, int]:
         original = _clean_text(_plain_text(entry.content))
-        structural_reply = bool(_STRUCTURAL_REPLY_RE.match(original))
         cleaned = original
         cleaned, mention_count, mention_drop = _clean_mentions(
             cleaned,
@@ -389,10 +337,6 @@ class CommentFilter:
                 return "ads", mention_count
             if _is_spammy_text(cleaned):
                 return "ads", mention_count
-
-        if structural_reply and self.settings.mention_mode != "off":
-            _strip_structural_reply_prefix(entry.content)
-            cleaned = _clean_text(_plain_text(entry.content))
 
         if (
             self.settings.low_information
@@ -423,9 +367,25 @@ class CommentFilter:
         else:
             qr_errors = 0
 
-        if entry.first_reply is not None:
-            reply, _, _ = await self._filter_entry(entry.first_reply)
-            entry.first_reply = reply
+        first = entry.first_reply
+        children = getattr(entry, "replies", None)
+        # first_reply and replies may point to the same source object.
+        # Filter each child once, without copying or inventing a new target.
+        filtered = {}
+        for child in ([first] if first is not None else []) + (children if isinstance(children, list) else []):
+            if child is entry or id(child) in filtered:
+                continue
+            reply, _, _ = await self._filter_entry(child)
+            filtered[id(child)] = reply
+        entry.first_reply = filtered.get(id(first)) if first is not None else None
+        if isinstance(children, list):
+            seen = set()
+            entry.replies = []
+            for child in children:
+                reply = filtered.get(id(child))
+                if reply is not None and id(reply) not in seen:
+                    seen.add(id(reply))
+                    entry.replies.append(reply)
         return entry, None, qr_errors
 
     async def apply_keeping_pinned(self, entries: list[EntryT], *, limit: int) -> list[EntryT]:

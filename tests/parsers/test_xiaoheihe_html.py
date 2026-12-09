@@ -191,7 +191,7 @@ def test_malformed_html_falls_back_to_text():
 class TestLongArticleInterception:
     """长文帖只回提示，不做完整解析。
 
-    文章身份只认平台标记（is_article=1 或 link_tag=11）。
+    长文只认 link_tag=11 且有正文；is_article=1 也会出现在短图文帖。
     普通帖和缺失标记的帖子不能因为字多、图少或没有头图而被猜成文章。
     """
 
@@ -200,7 +200,7 @@ class TestLongArticleInterception:
         text_chars: int,
         thumb: str | None,
         *,
-        link_tag: int = 27,
+        link_tag: int | None = 27,
         is_article: int = 0,
         images: int = 0,
     ) -> dict:
@@ -266,12 +266,12 @@ class TestLongArticleInterception:
         link.update(markers)
         assert XiaoHeiHeParser._is_long_article(link) is False
 
-    def test_platform_article_flag_wins(self):
-        """is_article 是平台自己的判定，不看字数。"""
+    def test_platform_article_flag_alone_does_not_mean_long_article(self):
+        """实测短图文也会有 is_article=1，头图与该标记不能触发长文拦截。"""
         from astrbot_plugin_parser_x.core.parsers.xiaoheihe import XiaoHeiHeParser
 
-        link = self._link(20, "https://img.example.com/a.jpg", is_article=1)
-        assert XiaoHeiHeParser._is_long_article(link) is True
+        link = self._link(262, "https://img.example.com/a.jpg", link_tag=1, is_article=1)
+        assert XiaoHeiHeParser._is_long_article(link) is False
 
     @pytest.mark.parametrize("flag", [0, "0", None, "", False, "false", [], {}])
     def test_false_article_flag_is_not_truthy_string(self, flag):
@@ -283,20 +283,25 @@ class TestLongArticleInterception:
 
     @pytest.mark.parametrize("flag", [1, "1", True])
     @pytest.mark.parametrize("images", [0, 4])
-    def test_explicit_article_flag_keeps_existing_policy(self, flag, images):
+    @pytest.mark.parametrize("text_chars", [20, 1367, 20000])
+    @pytest.mark.parametrize("link_tag", [1, 27, None])
+    def test_explicit_article_flag_without_article_tag_is_not_long(self, flag, images, text_chars, link_tag):
         from astrbot_plugin_parser_x.core.parsers.xiaoheihe import XiaoHeiHeParser
 
-        link = self._link(20, None, images=images)
+        link = self._link(text_chars, None, link_tag=link_tag, images=images)
         link["is_article"] = flag
-        assert XiaoHeiHeParser._is_long_article(link) is True
+        assert XiaoHeiHeParser._is_long_article(link) is False
 
     @pytest.mark.parametrize("tag", [11, "11"])
     @pytest.mark.parametrize("images", [0, 4])
-    def test_article_tag_keeps_existing_policy_even_with_images(self, tag, images):
+    @pytest.mark.parametrize("flag", [0, 1, None])
+    @pytest.mark.parametrize("text_chars", [1, 20, 1367])
+    def test_article_tag_keeps_existing_policy_even_with_images(self, tag, images, flag, text_chars):
         from astrbot_plugin_parser_x.core.parsers.xiaoheihe import XiaoHeiHeParser
 
-        link = self._link(1367, None, images=images)
+        link = self._link(text_chars, None, images=images)
         link["link_tag"] = tag
+        link["is_article"] = flag
         assert XiaoHeiHeParser._is_long_article(link) is True
 
     def test_long_but_image_heavy_post_is_not_article(self):
