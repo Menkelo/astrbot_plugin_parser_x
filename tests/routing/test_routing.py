@@ -686,6 +686,20 @@ def _xhs_note_payload() -> dict:
     }
 
 
+def test_xiaohongshu_initial_state_accepts_empty_javascript_set():
+    parser = XiaoHongShuParser({"cache_dir": "."}, object())
+    html = (
+        "<html><head><title>小红书</title></head><body>"
+        '<script>window.__INITIAL_STATE__={"note":{"noteDetailMap":'
+        '{"note123":{"note":{"type":"normal","title":"小红书标题"}}}},'
+        '"noteFeedback":{"pendingNoteIds":new Set([])}}</script>'
+        "</body></html>"
+    )
+    state = parser._extract_initial_state_json(html)
+    assert state["noteFeedback"]["pendingNoteIds"] == []
+    assert state["note"]["noteDetailMap"]["note123"]["note"]["title"] == "小红书标题"
+
+
 def test_xiaohongshu_unwraps_sec_redirect_and_keeps_plus_in_token():
     wrapped = (
         "https://www.xiaohongshu.com/404/sec_abc?"

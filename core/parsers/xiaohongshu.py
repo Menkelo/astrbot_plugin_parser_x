@@ -1327,10 +1327,17 @@ class XiaoHongShuParser(BaseParser):
             ))
 
         # Complete JSON strings win over bare tokens, including escaped quotes.
-        # JSON still validates the result: no JavaScript evaluation is performed.
+        # The SSR state serializes empty UI sets as the non-JSON expression
+        # ``new Set([])``. Normalize only that exact empty-set shape; no
+        # arbitrary JavaScript is evaluated or accepted.
         json_str = re.sub(
-            r'"(?:[^"\\]|\\.)*"|(?<![\w$])undefined(?![\w$])',
-            lambda token: "null" if token.group(0) == "undefined" else token.group(0),
+            r'"(?:[^"\\]|\\.)*"|(?<![\w$])new\s+Set\(\[\]\)(?![\w$])'
+            r'|(?<![\w$])undefined(?![\w$])',
+            lambda token: (
+                token.group(0)
+                if token.group(0).startswith('"')
+                else "[]" if token.group(0).startswith("new") else "null"
+            ),
             matched.group(1),
         )
         try:
