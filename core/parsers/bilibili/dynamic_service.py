@@ -7,6 +7,7 @@ from typing import Any
 from astrbot.api import logger
 from bilibili_api.dynamic import Dynamic
 from bilibili_api.exceptions import ResponseCodeException
+from bilibili_api.opus import Opus
 
 from ...card_flow import apply_author_block, build_card_extra
 from ...data import MediaContent
@@ -534,8 +535,20 @@ class BiliDynamicService:
         if isinstance(major, dict):
             opus = major.get("opus") or {}
             if isinstance(opus, dict):
+                paragraph_text = cls.extract_opus_paragraph_text(opus)
+                if paragraph_text:
+                    return paragraph_text
+
+                content = opus.get("content") or {}
+                paragraphs = (
+                    content.get("paragraphs") if isinstance(content, dict) else None
+                )
+                has_content_paragraphs = isinstance(paragraphs, list) and bool(
+                    paragraphs
+                )
+
                 summary = opus.get("summary") or {}
-                if isinstance(summary, dict):
+                if isinstance(summary, dict) and not has_content_paragraphs:
                     summary_text = summary.get("text")
                     if isinstance(summary_text, str) and summary_text.strip():
                         return summary_text.strip()
@@ -545,10 +558,6 @@ class BiliDynamicService:
                     )
                     if summary_nodes_text:
                         return summary_nodes_text
-
-                paragraph_text = cls.extract_opus_paragraph_text(opus)
-                if paragraph_text:
-                    return paragraph_text
 
             archive = major.get("archive") or {}
             if isinstance(archive, dict):
@@ -721,6 +730,86 @@ class BiliDynamicService:
             timeout=10,
             debug_label="[Bilibili] dynamic image",
         )
+
+    @classmethod
+    def _opus_summary_has_image_placeholder(cls, summary: Any) -> bool:
+        if not isinstance(summary, dict):
+            return False
+
+        text = summary.get("text")
+        if isinstance(text, str) and "[图片]" in text:
+            return True
+
+        nodes_text = cls.extract_rich_text_nodes_text(
+            summary.get("rich_text_nodes") or []
+        )
+        if "[图片]" in nodes_text:
+            return True
+
+        paragraphs = summary.get("paragraphs")
+        if isinstance(paragraphs, list):
+            for para in paragraphs:
+                if "[图片]" in cls.extract_paragraph_text(para):
+                    return True
+
+        return False
+
+    @classmethod
+    def _needs_opus_detail(cls, item: Any, modules: Any) -> bool:
+        """Return True when dynamic detail only carried a summary/folded opus."""
+        if isinstance(modules, list) or not isinstance(modules, dict):
+            return False
+
+        md = modules.get("module_dynamic") or {}
+        if not isinstance(md, dict):
+            return False
+
+        major = md.get("major") or {}
+        if not isinstance(major, dict):
+            return False
+
+        is_article = isinstance(item, dict) and item.get("type") == "DYNAMIC_TYPE_ARTICLE"
+        opus = major.get("opus")
+        if isinstance(opus, dict):
+            content = opus.get("content") or {}
+            paragraphs = content.get("paragraphs") if isinstance(content, dict) else None
+            if isinstance(paragraphs, list) and paragraphs:
+                return False
+
+            if is_article:
+                return True
+
+            if opus:
+                summary = opus.get("summary") or {}
+                if isinstance(summary, dict) and summary.get("has_more"):
+                    return True
+                fold_action = opus.get("fold_action")
+                if isinstance(fold_action, list) and any(fold_action):
+                    return True
+                if cls._opus_summary_has_image_placeholder(summary):
+                    return True
+            return False
+
+        return is_article
+
+    async def _fetch_opus_detail_raw(self, dynamic_id: int) -> dict | None:
+        if hasattr(self.parser, "credential"):
+            try:
+                opus_raw = await Opus(
+                    dynamic_id,
+                    await self.parser.credential,
+                ).get_info()
+                if (
+                    isinstance(opus_raw, dict)
+                    and not opus_raw.get("fallback")
+                    and isinstance(opus_raw.get("item"), dict)
+                    and opus_raw["item"].get("modules")
+                ):
+                    return opus_raw
+            except Exception as e:
+                logger.debug(f"[Bilibili] opus detail 接口请求失败，回退页面解析: {e}")
+
+        return await self._fetch_opus_page_raw(dynamic_id)
 
     async def _fetch_opus_page_raw(self, dynamic_id: int) -> dict | None:
         url = f"https://www.bilibili.com/opus/{dynamic_id}"
@@ -925,26 +1014,73 @@ class BiliDynamicService:
                 original.get("modules") or {},
             )
 
-        full_text = self.extract_dynamic_text(item, modules)
-        image_urls = self.extract_dynamic_image_urls(item, modules)
+        effective_item = item
         emote_sources = [item]
 
-        if not full_text or full_text == "（无正文）":
-            page_raw = await self._fetch_opus_page_raw(dynamic_id)
-            page_item = (page_raw or {}).get("item") or {}
-            page_modules = page_item.get("modules") or {}
-            page_text = self.extract_dynamic_text(page_item, page_modules)
-            if page_text and page_text != "（无正文）":
-                full_text = page_text
-            if not dynamic_title:
-                dynamic_title = self.extract_dynamic_title(page_item, page_modules)
+        if isinstance(original, dict) and self._needs_opus_detail(
+            original, original.get("modules") or {}
+        ):
+            orig_id_raw = original.get("id_str")
+            if str(orig_id_raw or "").isdigit():
+                orig_opus_raw = await self._fetch_opus_detail_raw(int(orig_id_raw))
+                orig_page_item = (orig_opus_raw or {}).get("item") or {}
+                orig_page_modules = orig_page_item.get("modules") or {}
+                if self._iter_modules(orig_page_modules):
+                    if (
+                        self.extract_author_info(orig_page_modules)[0] == "B站用户"
+                        and isinstance(original.get("modules"), dict)
+                        and isinstance(original["modules"].get("module_author"), dict)
+                    ):
+                        orig_page_item = {
+                            **orig_page_item,
+                            "modules": [
+                                *orig_page_modules,
+                                {
+                                    "module_type": "MODULE_TYPE_AUTHOR",
+                                    "module_author": original["modules"]["module_author"],
+                                },
+                            ],
+                        }
+                    effective_item = {**item, "orig": orig_page_item}
+                    if not dynamic_title:
+                        dynamic_title = self.extract_dynamic_title(
+                            orig_page_item,
+                            orig_page_item.get("modules") or {},
+                        )
+                    emote_sources.append(orig_page_item)
+
+        full_text = self.extract_dynamic_text(effective_item, modules)
+        image_urls = self.extract_dynamic_image_urls(effective_item, modules)
+        if effective_item is not item:
             image_urls = self._dedupe_image_urls(
                 [
                     *image_urls,
-                    *self.extract_dynamic_image_urls(page_item, page_modules),
+                    *self.extract_dynamic_image_urls(item, modules),
                 ]
             )
-            emote_sources.append(page_item)
+
+        needs_opus = self._needs_opus_detail(effective_item, modules)
+        if needs_opus or not full_text or full_text == "（无正文）":
+            page_raw = await self._fetch_opus_detail_raw(dynamic_id)
+            page_item = (page_raw or {}).get("item") or {}
+            page_modules = page_item.get("modules") or {}
+            if page_modules:
+                page_text = self.extract_dynamic_text(page_item, page_modules)
+                page_images = self.extract_dynamic_image_urls(page_item, page_modules)
+                if page_text and page_text != "（无正文）":
+                    full_text = page_text
+                elif needs_opus and page_images:
+                    full_text = "（无正文）"
+                if not dynamic_title:
+                    dynamic_title = self.extract_dynamic_title(page_item, page_modules)
+                if page_images:
+                    image_urls = self._dedupe_image_urls(
+                        [
+                            *page_images,
+                            *image_urls,
+                        ]
+                    )
+                emote_sources.append(page_item)
 
         full_text = self.neutralize_at_text(full_text or "（无正文）")
         emote_text = "\n".join(
