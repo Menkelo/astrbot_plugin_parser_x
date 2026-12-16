@@ -434,6 +434,51 @@ def test_bilibili_opus_detail_api_falls_back_to_page_and_degrades_gracefully(tmp
     assert result.contents == []
 
 
+def test_bilibili_opus_detail_reads_async_credential_property_once(tmp_path, monkeypatch):
+    import gc
+    import warnings
+
+    import astrbot_plugin_parser_x.core.parsers.bilibili.dynamic_service as ds_mod
+
+    base_parser = _make_parser(tmp_path)
+    credential = object()
+
+    class ParserWithCredential(type(base_parser)):
+        credential_reads = 0
+
+        @property
+        async def credential(self):
+            self.credential_reads += 1
+            return credential
+
+    parser = ParserWithCredential()
+    service = BiliDynamicService(parser)
+    opus_raw = _opus_detail_payload(paragraphs=[_text_para("完整 API 正文")])
+    calls = []
+
+    class SuccessfulOpus:
+        def __init__(self, dynamic_id, actual_credential):
+            calls.append((dynamic_id, actual_credential))
+
+        async def get_info(self):
+            return opus_raw
+
+    monkeypatch.setattr(ds_mod, "Opus", SuccessfulOpus)
+    service._fetch_opus_page_raw = AsyncMock(
+        side_effect=AssertionError("successful detail must not fetch the page")
+    )
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always", RuntimeWarning)
+        fetched = asyncio.run(service._fetch_opus_detail_raw(1282350511623766037))
+        gc.collect()
+
+    assert fetched is opus_raw
+    assert parser.credential_reads == 1
+    assert calls == [(1282350511623766037, credential)]
+    service._fetch_opus_page_raw.assert_not_awaited()
+    assert not [warning for warning in caught if issubclass(warning.category, RuntimeWarning)]
+
+
 def test_bilibili_normal_short_draw_dynamic_does_not_fetch_opus_detail(tmp_path):
     parser = _make_parser(tmp_path)
     service = BiliDynamicService(parser)

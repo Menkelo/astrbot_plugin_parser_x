@@ -793,11 +793,14 @@ class BiliDynamicService:
         return is_article
 
     async def _fetch_opus_detail_raw(self, dynamic_id: int) -> dict | None:
-        if hasattr(self.parser, "credential"):
+        # credential is an async property: read it once rather than using
+        # hasattr(), which would create and discard an unawaited coroutine.
+        credential_awaitable = getattr(self.parser, "credential", None)
+        if credential_awaitable is not None:
             try:
                 opus_raw = await Opus(
                     dynamic_id,
-                    await self.parser.credential,
+                    await credential_awaitable,
                 ).get_info()
                 if (
                     isinstance(opus_raw, dict)
