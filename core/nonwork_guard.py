@@ -57,7 +57,7 @@ def is_nonwork_url(url: str | None) -> bool:
     if host == "space.bilibili.com":
         return True
     if host in {"bilibili.com", "www.bilibili.com", "m.bilibili.com", "t.bilibili.com"}:
-        return first in {"", "search", "account", "history"} or path in {"/opus", "/read/home"}
+        return first in {"", "search", "account", "history", "toy"} or path in {"/opus", "/read/home"}
     if host in {"xiaohongshu.com", "www.xiaohongshu.com"}:
         return first in {"", "user", "search_result", "search"} or path == "/explore"
     if host in {"xiaoheihe.cn", "www.xiaoheihe.cn"}:

@@ -16,6 +16,8 @@ from astrbot_plugin_parser_x.core.parsers.base import BaseParser, handle
 NONWORK_URLS = [
     "https://www.bilibili.com/", "https://space.bilibili.com/123",
     "https://www.bilibili.com/opus", "https://www.bilibili.com/read/home",
+    "https://www.bilibili.com/toy/lkwgexam104/index.html?from_spmid=community.public-community.reply-card.all.click&plat_id=620&share_from=h5&share_medium=android&share_origin=top_right&share_plat=android&share_session_id=c6202c79-15fc-49d8-8e04-b04cc386d836&share_source=QQ&share_tag=s_i&spmid=toy.toy-detail.0.0.pv&timestamp=1797599616&unique_k=7hF4yjK",
+    "https://bilibili.com/toy/",
     "https://www.douyin.com/", "https://www.douyin.com/user/abc",
     "https://www.douyin.com/jingxuan", "https://www.douyin.com/search/cat",
     "https://www.iesdouyin.com/share/user/123", "https://m.douyin.com/share/user/123",
