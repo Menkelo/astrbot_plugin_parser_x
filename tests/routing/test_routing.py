@@ -1006,9 +1006,9 @@ def test_image_post_parsers_use_shared_cards_and_keep_canonical_urls(tmp_path):
         assert not result.has_video
         assert any(block.get("type") == "text" and block.get("text")
                    for block in result.extra.get("text_card_flow", []))
-    # 抖音图文挂评论区；快手暂无评论区实现；小红书该用例未启用评论。
+    # 抖音与快手图文都挂评论区；小红书该用例未启用评论。
     assert callable(douyin_result.extra.get("text_card_comment_factory"))
-    assert kuaishou_result.extra.get("text_card_comment_factory") is None
+    assert callable(kuaishou_result.extra.get("text_card_comment_factory"))
     assert xhs_result.extra.get("text_card_comment_factory") is None
 
 

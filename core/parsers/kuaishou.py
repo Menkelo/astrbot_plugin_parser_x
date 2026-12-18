@@ -258,7 +258,7 @@ class KuaiShouParser(BaseParser):
                 photo.name,
                 photo.head_url,
                 photo.timestamp // 1000,
-            ), str(photo.id or self._photo_id_from_url(url)) if video_url else "", str(photo.user_id or "")),
+            ), str(photo.id or self._photo_id_from_url(url)), str(photo.user_id or "")),
         )
 
 

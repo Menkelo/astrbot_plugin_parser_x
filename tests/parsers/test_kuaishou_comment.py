@@ -57,6 +57,44 @@ async def test_structured_photo_id_precedes_url_and_comments_are_lazy(tmp_path):
     assert "Cookie" not in parser.ios_headers
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structured_id", [None, "structured-atlas"])
+async def test_atlas_comments_are_lazy_and_use_photo_identity(tmp_path, structured_id):
+    from astrbot_plugin_parser_x.core.parsers.kuaishou import (
+        Atlas, ExtParams, KuaiShouParser, Photo,
+    )
+    from astrbot_plugin_parser_x.core.data import ImageContent
+
+    parser = KuaiShouParser({"cache_dir": str(tmp_path)}, None)
+    calls = []
+
+    async def fetch(photo_id, *, owner_id=""):
+        calls.append((photo_id, owner_id))
+
+    parser.comment_feed.fetch_document = fetch
+    parser.create_image_contents = lambda urls, **kwargs: [
+        ImageContent(None) for _ in urls
+    ]
+    photo = Photo(
+        caption="实况照片图集", timestamp=0, id=structured_id, user_id="owner",
+        photo_type="HORIZONTAL_ATLAS", single_picture=True,
+        ext_params=ExtParams(atlas=Atlas(img_route_list=[str(i) for i in range(9)])),
+    )
+    # Avoid any CDN selection/download: only the number of atlas items matters.
+    from astrbot_plugin_parser_x.core.parsers.kuaishou import CdnUrl
+    photo.ext_params.atlas.cdn_list = [CdnUrl(cdn="cdn.example")]
+    result = parser._build_result_from_photo(
+        photo, "https://v.m.chenzhongtech.com/fw/photo/3xfhde5pc7az2cs",
+    )
+    assert len(result.contents) == 9
+    assert all(isinstance(item, ImageContent) for item in result.contents)
+    assert calls == []
+    factory = result.extra.get("text_card_comment_factory")
+    assert callable(factory), "Atlas posts must attach the existing comment feed"
+    await factory()
+    assert calls == [(structured_id or "3xfhde5pc7az2cs", "owner")]
+
+
 @pytest.mark.parametrize("url, expected", [
     ("https://www.kuaishou.com/short-video/3xabc?photoId=query", "3xabc"),
     ("https://v.m.chenzhongtech.com/fw/photo/3xabc", "3xabc"),
