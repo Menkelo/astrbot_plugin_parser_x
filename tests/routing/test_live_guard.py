@@ -206,6 +206,25 @@ def test_router_drops_short_link_shares_with_live_captions():
     )
 
 
+@pytest.mark.parametrize("field", ["title", "desc", "prompt"])
+@pytest.mark.parametrize("as_json_string", [False, True])
+def test_router_keeps_bili_short_video_cards_mentioning_live_room(field, as_json_string):
+    """普通视频提到直播间，不能在短链落点未知时被静默丢弃。"""
+    import json
+    from astrbot_plugin_parser_x.main import ParserXPlugin
+
+    detail = {"title": "哔哩哔哩", "qqdocurl": "https://b23.tv/example"}
+    payload = {"app": "com.tencent.miniapp_01", "meta": {"detail_1": detail}}
+    if field == "prompt":
+        payload[field] = "[分享]召回前一天直播间销售还在讨论产品"
+    else:
+        detail[field] = "召回前一天直播间销售还在讨论产品"
+    data = json.dumps(payload, ensure_ascii=False) if as_json_string else payload
+    plugin = object.__new__(ParserXPlugin)
+
+    assert plugin._live_card_reason(_card_chain(data)) == ""
+
+
 # ---------------------------------------------------------------- 分享卡片（小程序）
 
 BILI_LIVE_CARD = {

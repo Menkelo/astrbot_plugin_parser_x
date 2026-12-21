@@ -59,9 +59,10 @@ LIVE_TEXT_HINTS: tuple[str, ...] = (
     "开播",
 )
 
-# Card titles that only appear on a live share.
+# Live status wording on share cards. Merely mentioning "直播间" is not
+# evidence of a live share: ordinary video titles/descriptions use it too.
+# Ambiguous short links proceed to parsing, where the resolved URL is checked.
 LIVE_CARD_HINTS: tuple[str, ...] = (
-    "直播间",
     "正在直播",
     "直播中",
     "开播提醒",
@@ -117,8 +118,8 @@ def is_short_link(url: str | None) -> bool:
 def looks_like_live_card(payload: str | None) -> bool:
     """Whether a share-card payload (raw JSON/XML) describes a live room.
 
-    Only called for card segments: the wording is reliable there because the
-    card carries the platform's own title, e.g. "⚡直播中⚡某某的直播间".
+    Only called for card segments. Trust live hosts and status wording such as
+    "⚡直播中⚡某某的直播间", not a bare "直播间" in a video title or description.
     """
     raw = payload or ""
     if not raw:
