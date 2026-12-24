@@ -37,6 +37,7 @@ from .comment_canvas import (
 from .parsers.bilibili.comment_canvas import (
     BiliCommentDocument,
     BiliCommentEntry,
+    BiliCommentVote,
     BiliAuthorBadge,
     BiliRichPart,
     BiliFanMedal,
@@ -65,6 +66,13 @@ BILI_RICH_TEXT_RE = re.compile(
 
 _FALLBACK_AVATAR_CHAR = "评"
 _AVATAR_COLOR = "#1b2432"
+_BILI_VOTE_ICON_SVG = (
+    '<svg class="comment-vote-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">'
+    '<rect x="2.5" y="11" width="4.4" height="10.5" rx="2.2" stroke="currentColor" stroke-width="2"/>'
+    '<rect x="9.8" y="2.5" width="4.4" height="19" rx="2.2" stroke="currentColor" stroke-width="2"/>'
+    '<rect x="17.1" y="7" width="4.4" height="14.5" rx="2.2" stroke="currentColor" stroke-width="2"/>'
+    "</svg>"
+)
 # 统一 CSS：正文卡 + 评论区共用
 _UNIFIED_CSS = """
 /* ===== 全平台统一卡片版式（深色、900px、头图 + 头像署名行 + 正文流 + 评论区） ===== */
@@ -137,6 +145,25 @@ body{padding:0;overflow-x:hidden;font-family:'Noto Sans SC','Noto Sans CJK SC','
 .comment-highlight{color:#7B9CD3}
 .comment-emoji-text{display:inline-block;margin:0 .15em;padding:0 .32em;border-radius:.32em;background:#262a3d;color:#c9cdd4;font-size:.85em;line-height:1.35;font-family:"Noto Color Emoji","Apple Color Emoji","Segoe UI Emoji","Noto Emoji",sans-serif;font-variant-emoji:emoji}
 .comment-emote{display:inline-block;height:1.15em;width:auto;max-width:3em;margin:0 .1em;object-fit:contain;vertical-align:-.2em;}
+.comment-vote-inline{color:#7B9CD3}
+.comment-vote-inline .comment-vote-svg{display:inline-block;width:.92em;height:.92em;margin-right:.18em;vertical-align:-.14em}
+.comment-vote-card{display:flex;align-items:center;gap:16px;width:100%;margin-top:12px;padding:14px 18px;background:rgba(123,156,211,.07);border:1.5px solid rgba(123,156,211,.22);border-radius:12px}
+.comment-vote-card.comment-vote-pill{display:inline-flex;width:auto;max-width:100%;gap:10px;margin-top:10px;padding:7px 16px;background:rgba(123,156,211,.08);border-radius:10px;font-size:24px;line-height:1.35}
+.comment-vote-badge{display:flex;align-items:center;justify-content:center;flex:0 0 48px;width:48px;height:48px;border-radius:10px;background:rgba(123,156,211,.14);color:#7B9CD3}
+.comment-vote-badge .comment-vote-svg{display:block;width:26px;height:26px}
+.comment-vote-info{min-width:0;flex:1;display:flex;flex-direction:column;gap:4px}
+.comment-vote-title{font-size:27px;font-weight:500;line-height:1.38;color:#7B9CD3;overflow-wrap:anywhere}
+.comment-vote-tag{color:#7B9CD3;font-weight:600;white-space:nowrap}
+.comment-vote-sep{color:#464E5E}
+.comment-vote-meta{font-size:23px;line-height:1.35;color:#9499A3}
+.comment-vote-pill .comment-vote-meta{font-size:24px}
+.reply-card .comment-vote-card{margin-top:10px;padding:12px 14px}
+.reply-card .comment-vote-card.comment-vote-pill{padding:6px 14px;font-size:22px}
+.reply-card .comment-vote-badge{flex:0 0 40px;width:40px;height:40px}
+.reply-card .comment-vote-badge .comment-vote-svg{width:22px;height:22px}
+.reply-card .comment-vote-title{font-size:24.5px}
+.reply-card .comment-vote-meta{font-size:21px}
+.reply-card .comment-vote-pill .comment-vote-meta{font-size:22px}
 .comment-image-wrap,.comment-sticker-wrap{display:block;width:fit-content;max-width:100%;margin-top:16px;overflow:hidden;border-radius:16px;background:#202228}
 .comment-image{display:block;width:auto;height:auto;max-width:640px;object-fit:contain}
 .comment-sticker{display:block;width:auto;height:auto;max-width:320px;max-height:320px;object-fit:contain}
@@ -541,7 +568,16 @@ class UnifiedCardRenderer:
         nickname_html += badges_html + "</div>"
 
         content_html = self._render_bili_rich_text(entry.content)
-        
+        has_inline_vote = any(part.kind == "vote" for part in entry.content)
+        vote_html = self._render_bili_vote_card(
+            getattr(entry, "vote", None), inline_rendered=has_inline_vote
+        )
+        content_block = (
+            f'<div class="comment-content">{content_html}</div>'
+            if (content_html or not vote_html)
+            else ""
+        )
+
         images_html = self._render_comment_gallery(entry.images)
 
         first_reply_html = (
@@ -559,7 +595,7 @@ class UnifiedCardRenderer:
             return (
                 '<article class="comment-card">'
                 f'{avatar}<section class="comment-body">{nickname_html}'
-                f'<div class="comment-content">{content_html}</div>'
+                f"{content_block}{vote_html}"
                 f"{images_html}{first_reply_html}{nested_replies_html}</section></article>"
             )
         else:
@@ -567,9 +603,50 @@ class UnifiedCardRenderer:
             return (
                 '<div class="reply-card">'
                 f'{avatar}<div class="comment-body">{nickname_html}'
-                f'<div class="comment-content">{content_html}</div>{images_html}'
+                f"{content_block}{vote_html}{images_html}"
                 "</div></div>"
             )
+
+    @classmethod
+    def _format_vote_participants(cls, count: object) -> str:
+        try:
+            number = max(0, int(count or 0))
+        except (TypeError, ValueError):
+            number = 0
+        if number >= 100_000_000:
+            formatted = f"{number / 100_000_000:.1f}".removesuffix(".0") + "亿"
+        elif number >= 10_000:
+            formatted = f"{number / 10_000:.1f}".removesuffix(".0") + "万"
+        else:
+            formatted = str(number)
+        return f"{formatted}人参与"
+
+    def _render_bili_vote_card(
+        self, vote: BiliCommentVote | None, *, inline_rendered: bool = False
+    ) -> str:
+        if vote is None:
+            return ""
+        title = str(getattr(vote, "title", "") or "").strip()
+        if not title:
+            return ""
+        participants = self._format_vote_participants(getattr(vote, "count", 0))
+        if inline_rendered:
+            return (
+                '<div class="comment-vote-card comment-vote-pill">'
+                '<span class="comment-vote-tag">投票</span>'
+                '<span class="comment-vote-sep">·</span>'
+                f'<span class="comment-vote-meta">{self._safe_text(participants)}</span>'
+                "</div>"
+            )
+        return (
+            '<div class="comment-vote-card">'
+            f'<div class="comment-vote-badge">{_BILI_VOTE_ICON_SVG}</div>'
+            '<div class="comment-vote-info">'
+            f'<div class="comment-vote-title">{self._safe_text(title)}</div>'
+            f'<div class="comment-vote-meta">投票 · {self._safe_text(participants)}</div>'
+            "</div>"
+            "</div>"
+        )
 
     def _render_bili_rich_text(self, parts: list[BiliRichPart]) -> str:
         output: list[str] = []
@@ -581,6 +658,11 @@ class UnifiedCardRenderer:
                 output.append(
                     '<span class="comment-highlight">'
                     f"{self._safe_text(part.text)}</span>"
+                )
+            elif kind == "vote":
+                output.append(
+                    '<span class="comment-vote-inline">'
+                    f"{_BILI_VOTE_ICON_SVG}{self._safe_text(part.text)}</span>"
                 )
             elif kind == "emote":
                 token = str(part.text or "")

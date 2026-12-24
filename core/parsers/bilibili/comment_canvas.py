@@ -8,8 +8,16 @@ from ...comment_render_base import CommentCanvasBase
 
 @dataclass(slots=True)
 class BiliRichPart:
-    kind: Literal["text", "line-break", "highlight", "emote"]
+    kind: Literal["text", "line-break", "highlight", "emote", "vote"]
     text: str = ""
+    url: str = ""
+
+
+@dataclass(slots=True)
+class BiliCommentVote:
+    vote_id: str
+    title: str
+    count: int = 0
     url: str = ""
 
 
@@ -64,6 +72,7 @@ class BiliCommentEntry:
     reply_to_comment_id: str = ""
     reply_to_user_id: str = ""
     reply_to_name: str = ""
+    vote: BiliCommentVote | None = None
 
 
 @dataclass(slots=True)
@@ -85,6 +94,7 @@ __all__ = [
     "BiliCommentDecor",
     "BiliCommentDocument",
     "BiliCommentEntry",
+    "BiliCommentVote",
     "BiliFanMedal",
     "BiliRichPart",
 ]

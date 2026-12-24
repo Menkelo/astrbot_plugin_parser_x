@@ -67,7 +67,7 @@ window.__parserXGalleryReady = (async () => {
     const content = body.querySelector(':scope > .comment-content');
     const hasText = content.textContent.trim().length > 0;
     const hasImages = [...body.querySelectorAll('img')].some(img => img.complete && img.naturalWidth > 0 && img.naturalHeight > 0);
-    if (hasText || hasImages || body.querySelector('.reply-card')) continue;
+    if (hasText || hasImages || body.querySelector('.reply-card, .comment-vote-card')) continue;
     const parent = comment.parentElement.closest('.comment-card, .reply-card');
     comment.remove();
     if (parent) failedComments.add(parent);

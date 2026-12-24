@@ -338,14 +338,18 @@ class CommentFilter:
             if _is_spammy_text(cleaned):
                 return "ads", mention_count
 
+        has_vote = getattr(entry, "vote", None) is not None or any(
+            part.kind == "vote" for part in entry.content
+        )
         if (
             self.settings.low_information
             and not entry.images
+            and not has_vote
             and _only_low_information(cleaned)
         ):
             return "low_information", mention_count
 
-        if not entry.content and not entry.images:
+        if not entry.content and not entry.images and not has_vote:
             return "low_information", mention_count
         return None, mention_count
 

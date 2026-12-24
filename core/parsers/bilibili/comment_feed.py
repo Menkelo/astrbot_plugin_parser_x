@@ -24,6 +24,7 @@ from .comment_canvas import (
     BiliCommentDecor,
     BiliCommentDocument,
     BiliCommentEntry,
+    BiliCommentVote,
     BiliFanMedal,
     BiliRichPart,
 )
@@ -106,7 +107,7 @@ class _RawCommentFeed:
 class BiliCommentFeed:
     """Adapt rconsole ``utils/bili-comment.js`` semantics for AstrBot."""
 
-    CACHE_VERSION = "bili_comment_v18_author_color_reply_pad_font"
+    CACHE_VERSION = "bili_comment_v20_render_votes"
 
     def __init__(self, parser, *, limit: int = 9):
         self.parser = parser
@@ -436,9 +437,51 @@ class BiliCommentFeed:
             if index < len(lines) - 1:
                 parts.append(BiliRichPart("line-break"))
 
-    def _rich_text(self, content: dict) -> list[BiliRichPart]:
+    _VOTE_TOKEN_RE = re.compile(r"\{vote:(\d+)\}", re.IGNORECASE)
+
+    def _extract_vote(self, content: dict) -> BiliCommentVote | None:
+        vote = content.get("vote")
+        if not isinstance(vote, dict) or vote.get("deleted"):
+            return None
+        title = unescape(str(vote.get("title") or "")).strip()
+        if not title:
+            return None
+        vote_id = self._positive_id(vote.get("id"))
+        try:
+            count = max(0, int(vote.get("cnt") or 0))
+        except (TypeError, ValueError):
+            count = 0
+        return BiliCommentVote(
+            vote_id=vote_id,
+            title=title,
+            count=count,
+            url=str(vote.get("url") or "").strip(),
+        )
+
+    def _rich_text(
+        self, content: dict, *, vote: BiliCommentVote | None = None
+    ) -> list[BiliRichPart]:
         message = unescape(str(content.get("message") or ""))
         message = message.replace("\r\n", "\n").replace("\r", "\n")
+        message = re.sub(r"\n{3,}", "\n\n", message).strip()
+        if not message:
+            return []
+
+        if vote is None:
+            vote = self._extract_vote(content)
+
+        vote_tokens: set[str] = set()
+
+        def _handle_vote_token(match: re.Match[str]) -> str:
+            token = match.group(0)
+            token_id = self._positive_id(match.group(1))
+            if vote is not None and (not vote.vote_id or token_id == vote.vote_id):
+                vote_tokens.add(token)
+                return token
+            return ""
+
+        message = self._VOTE_TOKEN_RE.sub(_handle_vote_token, message)
+        message = re.sub(r"[ \t]{2,}", " ", message)
         message = re.sub(r"\n{3,}", "\n\n", message).strip()
         if not message:
             return []
@@ -478,6 +521,10 @@ class BiliCommentFeed:
             if decoded_url and title:
                 markers.append((decoded_url, "highlight", title))
 
+        if vote is not None:
+            for token in vote_tokens:
+                markers.append((token, "vote", vote.title))
+
         markers.sort(key=lambda marker: len(marker[0]), reverse=True)
         parts: list[BiliRichPart] = []
         index = 0
@@ -490,6 +537,10 @@ class BiliCommentFeed:
                 key, kind, value = matched
                 if kind == "emote":
                     parts.append(BiliRichPart("emote", text=key, url=value))
+                elif kind == "vote":
+                    parts.append(
+                        BiliRichPart("vote", text=value, url=vote.url if vote else "")
+                    )
                 else:
                     parts.append(BiliRichPart("highlight", text=value))
                 consumed = len(key)
@@ -762,9 +813,10 @@ class BiliCommentFeed:
                 root=self._native_id(item, "root") or self._native_id(item, "rpid"),
             )
         content, targets = self._reply_body(item, nested=nested, reply_members=reply_members)
-        rich_text = self._rich_text(content)
+        vote = self._extract_vote(content)
+        rich_text = self._rich_text(content, vote=vote)
         images = self._images(content)
-        if not rich_text and not images:
+        if not rich_text and not images and vote is None:
             return None
 
         owner = str(owner_mid or "")
@@ -811,6 +863,7 @@ class BiliCommentFeed:
             ],
             decor=None if nested else self._decor(item),
             first_reply=first_reply,
+            vote=vote,
             **targets,
         )
 

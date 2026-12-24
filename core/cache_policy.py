@@ -7,7 +7,7 @@ from pathlib import Path
 # parser/card behavior changes make existing results unsafe or semantically stale;
 # ordinary releases and changes already captured by config/input keys need no bump.
 # This is not DiskResultCache.VERSION, which describes the JSON storage schema.
-CACHE_BEHAVIOR_VERSION = "parser_x_behavior_v35_kuaishou_atlas_comments"
+CACHE_BEHAVIOR_VERSION = "parser_x_behavior_v39_bili_compact_vote_pill"
 CACHE_RETENTION_SECONDS = 24 * 60 * 60
 
 

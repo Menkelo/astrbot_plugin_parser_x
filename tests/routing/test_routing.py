@@ -3417,7 +3417,8 @@ def test_comment_feed_footers_use_repository_brand(tmp_path):
 
 
 def test_comment_layout_cache_versions_invalidate_pre_fix_images():
-    assert BiliCommentFeed.CACHE_VERSION == "bili_comment_v18_author_color_reply_pad_font"
+    # v20：B站投票评论渲染结构变化，旧缓存卡片必须失效重建。
+    assert BiliCommentFeed.CACHE_VERSION == "bili_comment_v20_render_votes"
     # v18：抖音评论区补抓楼中楼回复，缓存结构变化必须让旧缓存失效。
     assert DouyinCommentFeed.CACHE_VERSION == "douyin_comment_v18_reply_thread"
     # v19 includes reply picture links; pre-v19 cached images must not be reused.
